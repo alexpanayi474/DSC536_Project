@@ -12,6 +12,8 @@
 #   important_predictors.csv features ranked by posterior evidence
 #   focus_covariates.csv    the chosen covariates only, with odds ratios
 #   fig_forest.png          95% credible intervals, posterior vs alpha = 0
+#   fig_forest_top.png      same, only the INF_TOP most important features (default 8)
+#   inference_report.md     short markdown summary of this run (tables and figure links)
 #   fig_density_<feature>.png prior, posterior and alpha = 0 densities per class
 #   prior_draws.rds
 #
@@ -19,6 +21,7 @@
 #   Choose the split and alpha: Sys.setenv(INF_SPLIT = "1", INF_ALPHA = "316")
 #   Default: split 1 and the best alpha by mean macro F1 over the splits
 #   (results_summary.csv). INF_ALPHA must be one of the alphas of 04.
+#   Number of features in fig_forest_top.png: Sys.setenv(INF_TOP = "8")
 #
 # ---------------------------------------------------------------------------
 # What is estimated
@@ -56,6 +59,7 @@ REF      <- "BCC"
 B_PRIOR  <- 1000
 DECAY    <- 1e-3; MAXIT <- 500; RELTOL <- 1e-6      # same as 04
 N_CORES  <- as.integer(Sys.getenv("PB_CORES", max(1, parallel::detectCores() - 1)))
+TOP_N    <- as.integer(Sys.getenv("INF_TOP", "8"))
 FOCUS    <- c("age", "fitspatrick", "diameter_1", "skin_cancer_history", "cancer_history",
               "smoke", "drink", "pesticide", "gender_MALE", "bleed_True", "grew_False",
               "hurt_True", "itch_False", "elevation_False", "region_NOSE", "region_BACK")
@@ -221,6 +225,28 @@ mtext(sprintf("Posterior means and 95%% credible intervals, split %d: AI prior a
               SPLIT, ALPHA), outer = TRUE, cex = 0.9)
 dev.off()
 
+# forest plot for presentation: only the TOP_N features with the strongest posterior
+# evidence (first rows of important_predictors.csv), larger text
+top <- head(imp$feature, TOP_N)
+yt  <- rev(seq_along(top))
+png(file.path(OUT, "fig_forest_top.png"), width = 2550, height = 1000, res = 150)
+par(mfrow = c(1, length(others)), mar = c(4.5, 1, 3, 0.5), oma = c(0, 10, 4, 0), cex = 1.1)
+for (cl in others) {
+  d  <- tab[tab$class == cl, ]; d <- d[match(top, d$feature), ]
+  xl <- range(c(d$post_q2.5, d$post_q97.5, d$alpha0_q2.5, d$alpha0_q97.5), na.rm = TRUE)
+  plot(NA, xlim = xl, ylim = c(0.5, length(top) + 0.5), yaxt = "n",
+       xlab = "log odds vs BCC", ylab = "", main = paste(cl, "vs", REF))
+  abline(v = 0, col = "grey60"); abline(h = yt, col = "grey93")
+  if (cl == others[1]) axis(2, at = yt, labels = top, las = 1, cex.axis = 1, outer = FALSE, line = 0)
+  segments(d$alpha0_q2.5, yt - 0.17, d$alpha0_q97.5, yt - 0.17, col = col3["alpha0"], lwd = 3)
+  points(d$alpha0_mean, yt - 0.17, pch = 19, col = col3["alpha0"])
+  segments(d$post_q2.5, yt + 0.17, d$post_q97.5, yt + 0.17, col = col3["post"], lwd = 3)
+  points(d$post_mean, yt + 0.17, pch = 19, col = col3["post"])
+}
+mtext(sprintf("Posterior means and 95%% credible intervals, split %d: AI prior alpha = %g (blue) vs alpha = 0 (orange)\nThe %d features with the strongest posterior evidence",
+              SPLIT, ALPHA, TOP_N), outer = TRUE, cex = 1.1, line = 0.5)
+dev.off()
+
 # densities: prior, posterior with AI prior, posterior with alpha = 0
 for (v in FOCUS) {
   png(file.path(OUT, sprintf("fig_density_%s.png", v)), width = 2400, height = 550, res = 150)
@@ -240,5 +266,43 @@ for (v in FOCUS) {
   mtext(paste("Coefficient of", v), outer = TRUE, cex = 1)
   dev.off()
 }
+
+# ---------------------------------------------------------------------------
+# 5. Markdown summary of this run
+# ---------------------------------------------------------------------------
+md_table <- function(df) {
+  c(paste0("| ", paste(names(df), collapse = " | "), " |"),
+    paste0("| ", paste(c(":---", rep("---:", ncol(df) - 1)), collapse = " | "), " |"),
+    apply(df, 1, function(r) paste0("| ", paste(r, collapse = " | "), " |")))
+}
+excl <- function(lo, hi) sum(lo > 0 | hi < 0, na.rm = TRUE)
+nft  <- nrow(ft)
+top_rows <- do.call(rbind, lapply(top, function(f) {
+  r  <- imp[imp$feature == f, ]
+  cl <- sub(" vs .*", "", r$strongest_contrast)
+  d  <- tab[tab$feature == f & tab$class == cl, ]
+  data.frame(Feature = f, Contrast = r$strongest_contrast,
+             `Posterior mean` = sprintf("%.2f", d$post_mean),
+             `95% interval` = sprintf("%.2f to %.2f", d$post_q2.5, d$post_q97.5),
+             `Odds ratio` = sprintf("%.2f", exp(d$post_mean)),
+             `Largest abs(mean/sd)` = sprintf("%.2f", r$max_abs_z),
+             `Same at alpha = 0` = sprintf("%.2f", r$max_abs_z_alpha0),
+             check.names = FALSE)
+}))
+lines <- c(
+  sprintf("# Inference summary, split %d, alpha = %g", SPLIT, ALPHA), "",
+  sprintf("Posterior draws: %d. Prior draws: %d. Contrasts are each class against %s (%d contrasts: %d features, %d classes).",
+          post$B, B_PRIOR, REF, nft, nft / length(others), length(others)), "",
+  "Contrasts whose 95% interval excludes 0:", "",
+  sprintf("* prior (AI rows only): %d of %d", excl(ft$prior_q2.5, ft$prior_q97.5), nft),
+  sprintf("* posterior with the AI prior (alpha = %g): %d of %d", ALPHA, excl(ft$post_q2.5, ft$post_q97.5), nft),
+  sprintf("* posterior without the AI prior (alpha = 0): %d of %d", excl(ft$alpha0_q2.5, ft$alpha0_q97.5), nft), "",
+  sprintf("## The %d most important features", TOP_N), "",
+  "Features are ranked by the largest absolute value of posterior mean divided by posterior sd over the five contrasts. The table gives the strongest contrast of each feature.", "",
+  md_table(top_rows), "",
+  "![Posterior means and 95% credible intervals for the most important features](fig_forest_top.png)", "",
+  sprintf("The intervals in the figure are shown for these %d features only, the most important by the ranking above. The intervals for all features are in `coef_summary.csv`, and `fig_forest.png` shows the chosen covariates of the script.", TOP_N), ""
+)
+writeLines(lines, file.path(OUT, "inference_report.md"))
 
 cat("\nSaved tables and figures in", OUT, "\n")

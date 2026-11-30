@@ -10,9 +10,6 @@
 # 3. Categorical features: the one-hot columns are turned back into one
 #    variable each, then the share of every level within each class is
 #    shown as a table and a heatmap.
-# 4. A simple test per feature of whether it differs between classes
-#    (Kruskal-Wallis for numeric, chi-square for categorical). These are
-#    descriptive only, no correction for multiple testing.
 #
 # Usage, from the project root: source("classification/02_eda.R")
 
@@ -141,23 +138,6 @@ heat(cat_tab[cat_tab$variable %in% patient_vars, ], "patient_features_by_class.p
      "Patient features: % of each class")
 heat(cat_tab[cat_tab$variable %in% lesion_vars, ], "lesion_features_by_class.png",
      "Lesion features: % of each class")
-
-section("4. DOES EACH FEATURE DIFFER BETWEEN CLASSES?")
-tests <- rbind(
-  do.call(rbind, lapply(NUM_VARS, function(v) {
-    kt <- kruskal.test(d[[v]] ~ d$diagnostic)
-    data.frame(variable = v, type = "numeric", test = "Kruskal-Wallis",
-               statistic = round(unname(kt$statistic), 2), p_value = signif(kt$p.value, 3))
-  })),
-  do.call(rbind, lapply(names(cat_df), function(v) {
-    ct <- chisq.test(table(cat_df[[v]], d$diagnostic), simulate.p.value = TRUE, B = 5000)
-    data.frame(variable = v, type = "categorical", test = "Chi-square (simulated p)",
-               statistic = round(unname(ct$statistic), 2), p_value = signif(ct$p.value, 3))
-  }))
-)
-tests <- tests[order(tests$p_value, -tests$statistic), ]
-print(tests, row.names = FALSE)
-save_tab(tests, "feature_tests.csv")
 
 section("SUMMARY")
 cat("Files written to", OUT_DIR, ":\n")

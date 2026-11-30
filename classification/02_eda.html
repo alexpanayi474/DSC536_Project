@@ -10,7 +10,7 @@
 
 
 
-<meta name="date" content="2026-11-26" />
+<meta name="date" content="2026-11-30" />
 
 <title>AI-powered Bayesian inference: classification part, exploratory analysis</title>
 
@@ -1569,7 +1569,7 @@ border-radius: 0px;
 <h1 class="title toc-ignore">AI-powered Bayesian inference:
 classification part, exploratory analysis</h1>
 <h3 class="subtitle">DSC536 project, PAD-UFES-20 skin lesion data</h3>
-<h4 class="date">26 November 2026</h4>
+<h4 class="date">30 November 2026</h4>
 
 </div>
 
@@ -1588,9 +1588,6 @@ and boxplots by class, and their correlations.</li>
 <li>Categorical features: the one-hot columns are turned back into one
 variable each, and the share of every level within each class is shown
 as a table and a heatmap.</li>
-<li>A simple test per feature of whether it differs between classes
-(Kruskal-Wallis for numeric, chi-square for categorical). These are
-descriptive only, with no correction for multiple testing.</li>
 </ol>
 <pre class="r"><code>IN_FILE &lt;- file.path(ROOT, &quot;data&quot;, &quot;pad_clean.csv&quot;)
 OUT_DIR &lt;- file.path(ROOT, &quot;classification&quot;, &quot;results&quot;, &quot;eda&quot;)
@@ -2999,214 +2996,19 @@ collected, we also check that the results do not depend on these two
 features.</p>
 </div>
 </div>
-<div id="does-each-feature-differ-between-classes" class="section level1" number="5">
-<h1><span class="header-section-number">5</span> Does each feature
-differ between classes?</h1>
-<p>Kruskal-Wallis for the numeric features and chi-square with a
-simulated p-value for the categorical ones, sorted from the strongest
-difference. These tests only describe the data; they are not corrected
-for multiple testing.</p>
-<pre class="r"><code>tests &lt;- rbind(
-  do.call(rbind, lapply(NUM_VARS, function(v) {
-    kt &lt;- kruskal.test(d[[v]] ~ d$diagnostic)
-    data.frame(variable = v, type = &quot;numeric&quot;, test = &quot;Kruskal-Wallis&quot;,
-               statistic = round(unname(kt$statistic), 2), p_value = signif(kt$p.value, 3))
-  })),
-  do.call(rbind, lapply(names(cat_df), function(v) {
-    ct &lt;- chisq.test(table(cat_df[[v]], d$diagnostic), simulate.p.value = TRUE, B = 5000)
-    data.frame(variable = v, type = &quot;categorical&quot;, test = &quot;Chi-square (simulated p)&quot;,
-               statistic = round(unname(ct$statistic), 2), p_value = signif(ct$p.value, 3))
-  }))
-)
-tests &lt;- tests[order(tests$p_value, -tests$statistic), ]
-kable(tests, row.names = FALSE)</code></pre>
-<table>
-<colgroup>
-<col width="26%" />
-<col width="15%" />
-<col width="32%" />
-<col width="13%" />
-<col width="11%" />
-</colgroup>
-<thead>
-<tr class="header">
-<th align="left">variable</th>
-<th align="left">type</th>
-<th align="left">test</th>
-<th align="right">statistic</th>
-<th align="right">p_value</th>
-</tr>
-</thead>
-<tbody>
-<tr class="odd">
-<td align="left">age</td>
-<td align="left">numeric</td>
-<td align="left">Kruskal-Wallis</td>
-<td align="right">93.03</td>
-<td align="right">0.00e+00</td>
-</tr>
-<tr class="even">
-<td align="left">diameter_2</td>
-<td align="left">numeric</td>
-<td align="left">Kruskal-Wallis</td>
-<td align="right">41.06</td>
-<td align="right">1.00e-07</td>
-</tr>
-<tr class="odd">
-<td align="left">diameter_1</td>
-<td align="left">numeric</td>
-<td align="left">Kruskal-Wallis</td>
-<td align="right">34.07</td>
-<td align="right">2.30e-06</td>
-</tr>
-<tr class="even">
-<td align="left">region</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">324.60</td>
-<td align="right">2.00e-04</td>
-</tr>
-<tr class="odd">
-<td align="left">grew</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">235.53</td>
-<td align="right">2.00e-04</td>
-</tr>
-<tr class="even">
-<td align="left">changed</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">197.71</td>
-<td align="right">2.00e-04</td>
-</tr>
-<tr class="odd">
-<td align="left">elevation</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">167.63</td>
-<td align="right">2.00e-04</td>
-</tr>
-<tr class="even">
-<td align="left">itch</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">154.47</td>
-<td align="right">2.00e-04</td>
-</tr>
-<tr class="odd">
-<td align="left">bleed</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">128.46</td>
-<td align="right">2.00e-04</td>
-</tr>
-<tr class="even">
-<td align="left">hurt</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">83.35</td>
-<td align="right">2.00e-04</td>
-</tr>
-<tr class="odd">
-<td align="left">smoke</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">15.82</td>
-<td align="right">8.60e-03</td>
-</tr>
-<tr class="even">
-<td align="left">fitspatrick</td>
-<td align="left">numeric</td>
-<td align="left">Kruskal-Wallis</td>
-<td align="right">14.61</td>
-<td align="right">1.22e-02</td>
-</tr>
-<tr class="odd">
-<td align="left">pesticide</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">11.85</td>
-<td align="right">3.88e-02</td>
-</tr>
-<tr class="even">
-<td align="left">skin_cancer_history</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">9.78</td>
-<td align="right">7.86e-02</td>
-</tr>
-<tr class="odd">
-<td align="left">background_father</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">41.22</td>
-<td align="right">9.14e-02</td>
-</tr>
-<tr class="even">
-<td align="left">gender</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">8.89</td>
-<td align="right">1.16e-01</td>
-</tr>
-<tr class="odd">
-<td align="left">drink</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">6.47</td>
-<td align="right">2.68e-01</td>
-</tr>
-<tr class="even">
-<td align="left">background_mother</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">37.29</td>
-<td align="right">3.57e-01</td>
-</tr>
-<tr class="odd">
-<td align="left">has_piped_water</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">5.14</td>
-<td align="right">4.07e-01</td>
-</tr>
-<tr class="even">
-<td align="left">has_sewage_system</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">4.61</td>
-<td align="right">4.67e-01</td>
-</tr>
-<tr class="odd">
-<td align="left">cancer_history</td>
-<td align="left">categorical</td>
-<td align="left">Chi-square (simulated p)</td>
-<td align="right">1.73</td>
-<td align="right">8.88e-01</td>
-</tr>
-</tbody>
-</table>
-<pre class="r"><code>save_tab(tests, &quot;feature_tests.csv&quot;)</code></pre>
-<p>Age, lesion region and the lesion symptoms (grew, changed, elevation,
-itch, bleed, hurt) differ strongly between classes. Smoking, Fitzpatrick
-type and pesticide use show weaker differences, and the remaining
-patient features show no clear difference at the 5% level. A p-value of
-2e-04 is the smallest value the simulation with 5000 replicates can
-give, so for those features the true p-value is even smaller. Because 21
-tests are run with no correction, the borderline results (p between 0.01
-and 0.05) should be read with care. Overall, most of the information is
-in the lesion itself and in age, which is also the kind of information
-an LLM can use from a text description.</p>
+<div id="summary" class="section level1" number="5">
+<h1><span class="header-section-number">5</span> Summary</h1>
+<p>Most of the information is in the lesion itself (region and symptoms)
+and in age, which is also the kind of information an LLM can use from a
+text description.</p>
 </div>
 <div id="files-written" class="section level1" number="6">
 <h1><span class="header-section-number">6</span> Files written</h1>
 <pre class="r"><code>list.files(OUT_DIR)</code></pre>
 <pre><code>## [1] &quot;categorical_by_class.csv&quot;      &quot;class_counts.csv&quot;             
-## [3] &quot;class_counts.png&quot;              &quot;feature_tests.csv&quot;            
-## [5] &quot;lesion_features_by_class.png&quot;  &quot;numeric_by_class.png&quot;         
-## [7] &quot;numeric_correlation.csv&quot;       &quot;numeric_summary.csv&quot;          
-## [9] &quot;patient_features_by_class.png&quot;</code></pre>
+## [3] &quot;class_counts.png&quot;              &quot;lesion_features_by_class.png&quot; 
+## [5] &quot;numeric_by_class.png&quot;          &quot;numeric_correlation.csv&quot;      
+## [7] &quot;numeric_summary.csv&quot;           &quot;patient_features_by_class.png&quot;</code></pre>
 </div>
 
 

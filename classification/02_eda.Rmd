@@ -25,7 +25,6 @@ What it looks at:
 1.  Class balance.
 2.  Numeric features (age, Fitzpatrick skin type, diameters): summaries and boxplots by class, and their correlations.
 3.  Categorical features: the one-hot columns are turned back into one variable each, and the share of every level within each class is shown as a table and a heatmap.
-4.  A simple test per feature of whether it differs between classes (Kruskal-Wallis for numeric, chi-square for categorical). These are descriptive only, with no correction for multiple testing.
 
 ```{r config}
 IN_FILE <- file.path(ROOT, "data", "pad_clean.csv")
@@ -207,29 +206,9 @@ heat(cat_tab[cat_tab$variable %in% lesion_vars, ], "lesion_features_by_class.png
 
 The lesion features differ much more between classes. NEV and MEL almost never itch, hurt or bleed, while about half of the BCC lesions bleed. BCC is mostly on the face and nose, ACK on the forearm and hands, and NEV and MEL more often on the back. MEL stands out: 64% of the lesions grew and 58% changed recently, which agrees with the usual clinical warning signs of melanoma. For grew and changed, the answer UNK is common in every class except ACK (4% and 2%). We keep UNK as its own level, but since this pattern may partly come from how the data were collected, we also check that the results do not depend on these two features.
 
-# Does each feature differ between classes?
+# Summary
 
-Kruskal-Wallis for the numeric features and chi-square with a simulated p-value for the categorical ones, sorted from the strongest difference. These tests only describe the data; they are not corrected for multiple testing.
-
-```{r tests}
-tests <- rbind(
-  do.call(rbind, lapply(NUM_VARS, function(v) {
-    kt <- kruskal.test(d[[v]] ~ d$diagnostic)
-    data.frame(variable = v, type = "numeric", test = "Kruskal-Wallis",
-               statistic = round(unname(kt$statistic), 2), p_value = signif(kt$p.value, 3))
-  })),
-  do.call(rbind, lapply(names(cat_df), function(v) {
-    ct <- chisq.test(table(cat_df[[v]], d$diagnostic), simulate.p.value = TRUE, B = 5000)
-    data.frame(variable = v, type = "categorical", test = "Chi-square (simulated p)",
-               statistic = round(unname(ct$statistic), 2), p_value = signif(ct$p.value, 3))
-  }))
-)
-tests <- tests[order(tests$p_value, -tests$statistic), ]
-kable(tests, row.names = FALSE)
-save_tab(tests, "feature_tests.csv")
-```
-
-Age, lesion region and the lesion symptoms (grew, changed, elevation, itch, bleed, hurt) differ strongly between classes. Smoking, Fitzpatrick type and pesticide use show weaker differences, and the remaining patient features show no clear difference at the 5% level. A p-value of 2e-04 is the smallest value the simulation with 5000 replicates can give, so for those features the true p-value is even smaller. Because 21 tests are run with no correction, the borderline results (p between 0.01 and 0.05) should be read with care. Overall, most of the information is in the lesion itself and in age, which is also the kind of information an LLM can use from a text description.
+Most of the information is in the lesion itself (region and symptoms) and in age, which is also the kind of information an LLM can use from a text description.
 
 # Files written
 

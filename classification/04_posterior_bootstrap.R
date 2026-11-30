@@ -1,6 +1,6 @@
 # 04_posterior_bootstrap.R: AI-prior classification experiment, the analogue
 # of Figure 1 in O'Hagan & Rockova (2025, Sec. 5.1) for PAD-UFES-20.
-# Multinomial logistic regression only.
+# Multinomial logistic regression.
 #
 # Input : data/pad_clean.csv                    (01_clean.R)
 #         data/llm_classification/llm_probs.csv (03_llm_prior.R)
@@ -68,7 +68,7 @@
 # weights (warm start), rows with negligible weight are left out, and the
 # B draws of each (split, alpha) are shared out over parallel workers.
 #
-# Metrics: classes are unbalanced (BCC is over half of the patients), so the
+# Metrics: classes are unbalanced (BCC is over half of the cases), so the
 # main metric is macro F1 (F1 per class, then the plain mean). Macro recall
 # and macro precision (also plain means over the classes) show which side of
 # F1 moves. Accuracy is reported because the paper uses it, but here it
