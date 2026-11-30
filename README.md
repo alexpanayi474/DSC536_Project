@@ -33,10 +33,36 @@ regression/                     linear-regression half (cgpa, critical_thinking_
   regression_power_prior.R      AI-prior analysis: power prior + posterior bootstrap (paper Alg. 1),
                                 alpha chosen by CV and by bootstrap coverage calibration
   output/                       tables and figures
-classification/                 multiclass half
+classification/                 multiclass half (PAD-UFES-20 skin lesions, 6 diagnoses)
+  01_clean.R                    cleaning: one row per lesion, complete cases, one lesion per patient
+  02_eda.R, 02_eda.Rmd          exploratory analysis (the Rmd is the Markdown version)
+  03_llm_prior.R                asks the LLM (Claude Haiku) for class probabilities, one patient per call
+  04_posterior_bootstrap.R      AI prior with the full LLM probabilities, posterior bootstrap, 10 splits
+  04b_argmax.R                  same with the most likely LLM class only (the paper's version)
+  05_inference.R                posterior of the logistic regression coefficients for one split
+  06_compare_argmax.R           full probabilities against most likely class
+  06_report.md                  write-up of the classification part
+  results/                      tables and figures
 report/                         final report and slides
 bapr2.R                         first draft of the regression pipeline (kept for reference)
 ```
+
+## How to run (classification)
+
+The dataset is PAD-UFES-20 (Pacheco et al., 2020, Mendeley Data, doi:10.17632/zr7vgbcyr2.1); only the
+metadata file is used (`data/metadata.csv`), not the images. From the project root:
+
+```r
+source("classification/01_clean.R")               # writes data/pad_clean.csv
+source("classification/02_eda.R")                 # or knit classification/02_eda.Rmd
+source("classification/04_posterior_bootstrap.R") # ~15 min, writes classification/results/posterior_bootstrap/
+source("classification/05_inference.R")           # needs step 4
+source("classification/04b_argmax.R")             # ~15 min, most likely class only
+source("classification/06_compare_argmax.R")      # needs 04 and 04b, a few seconds
+```
+
+`classification/03_llm_prior.R` calls the Anthropic API and is only needed to regenerate
+`data/llm_classification/`. It needs `ANTHROPIC_API_KEY` in `~/.Renviron` and `renv::install("httr2")`.
 
 ## How to run (regression)
 
