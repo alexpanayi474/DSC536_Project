@@ -74,7 +74,7 @@ We use the Dirichlet process for three reasons. It is a prior on $F$ itself, so 
 -   **Features.** $f_{AI}^X$ is uniform over the $N$ unlabelled patients, so each has mass $1/N$. Only their features are used, never their labels.
 -   **Label given features.** $f_{AI}^Y(\cdot \mid x_j^*)$ is the probability vector $p_j = (p_{j1}, \dots, p_{jK})$ that the LLM gives for patient $j$, with $\sum_k p_{jk} = 1$.
 
-The paper uses the AI in two ways in its examples: it samples one imaginary label $Y^*$ from the AI (galaxy example), or it keeps only the most likely class (skin disease example). **Our variant keeps the whole probability vector** (our extension). Every unlabelled patient appears $K$ times, once for each class, and the pair (patient $j$, class $k$) gets mass $m_{jk}$: $$F_{AI} = \sum_{j=1}^{N} \sum_{k=1}^{K} m_{jk}\, \delta_{(x_j^*, k)}, \qquad m_{jk} = \frac{p_{jk}}{N}, \tag{2.5}$$ where $\delta_z$ is a point mass at $z$. It is a proper probability distribution because $\sum_{j,k} m_{jk} = \sum_j \frac{1}{N} \sum_k p_{jk} = 1$. This is the exact discrete form of the paper's construction: sampling many imaginary labels from $p_j$ for each patient and averaging gives (2.5) in the limit. If we replace $p_j$ by a one hot vector on its most likely class we get the paper's skin disease version, and we use this as a sanity check.
+The paper uses the AI in two ways in its examples: it samples one imaginary label $Y^*$ from the AI (galaxy example), or it keeps only the most likely class (skin disease example). **Our variant keeps the whole probability vector** (our extension). Every unlabelled patient appears $K$ times, once for each class, and the pair (patient $j$, class $k$) gets mass $m_{jk}$: $$F_{AI} = \sum_{j=1}^{N} \sum_{k=1}^{K} m_{jk}\, \delta_{(x_j^*, k)}, \qquad m_{jk} = \frac{p_{jk}}{N}, \tag{2.5}$$ where $\delta_z$ is a point mass at $z$. It is a proper probability distribution because $\sum_{j,k} m_{jk} = \sum_j \frac{1}{N} \sum_k p_{jk} = 1$. This is the exact discrete form of the paper's construction: sampling many imaginary labels from $p_j$ for each patient and averaging gives (2.5) in the limit. If we replace $p_j$ by a one hot vector on its most likely class we get the paper's skin disease version. Section 7.5 runs this version on the same splits and compares the two.
 
 One condition is essential. The LLM must not use the labelled data, otherwise the data would be used twice, once to build the prior and once in the likelihood. The prompt we used contains only the definitions of the variables and general clinical knowledge about the diagnoses (Section 5).
 
@@ -356,6 +356,34 @@ The best $\alpha$ differs a lot between splits, from 5.6 to 562, with a median o
 -   **NEV** improves from 0.432 to 0.499.
 -   **SEK** stays very low (0.05 to 0.13): with 3 labelled and 4 test patients per split the class cannot be learned, and the LLM does not recognise it either.
 
+## 7.5 Full LLM probabilities against the most likely class (scripts `04b_argmax.R`, `06_compare_argmax.R`)
+
+In the paper's skin disease example the AI enters through its most likely class only (Sec. 5.1). We use the whole probability vector instead (Section 2.5). To see whether this choice matters, we ran the experiment of Section 6 a second time with $p_j$ replaced by a one hot vector on the most likely class (ties broken at random), with the same splits, $\alpha$ grid, $B = 200$ and model. Each unlabelled patient then gives one row with Dirichlet parameter $\alpha / N$ instead of $K$ rows with parameters $\alpha\, p_{jk} / N$. Everything else is unchanged, so the two versions are compared within each split.
+
+**Table 9. Full probabilities against the most likely class, mean over the 10 splits.** "Splits better" counts the splits where the full probabilities win (higher macro F1, lower log loss). The p value is a paired t test on the difference in macro F1.
+
+| alpha | Macro F1, probabilities | Macro F1, most likely class | Splits better (F1) | Paired t test p | Accuracy, probabilities | Accuracy, most likely class | Log loss, probabilities | Log loss, most likely class | Splits better (log loss) |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 0.343 | 0.343 | 6 of 10 | 0.924 | 0.560 | 0.559 | 2.137 | 2.331 | 9 of 10 |
+| 10 | 0.377 | 0.389 | 4 of 10 | 0.341 | 0.572 | 0.575 | 1.351 | 1.632 | 10 of 10 |
+| 31.6 | 0.394 | 0.396 | 7 of 10 | 0.852 | 0.584 | 0.556 | 1.212 | 1.544 | 10 of 10 |
+| 100 | 0.409 | 0.403 | 6 of 10 | 0.637 | 0.594 | 0.530 | 1.166 | 1.650 | 10 of 10 |
+| 178 | 0.418 | 0.396 | 7 of 10 | 0.149 | 0.582 | 0.505 | 1.177 | 1.760 | 10 of 10 |
+| 316 | 0.415 | 0.393 | 8 of 10 | 0.110 | 0.558 | 0.488 | 1.215 | 1.944 | 10 of 10 |
+| 562 | 0.411 | 0.387 | 8 of 10 | 0.048 | 0.532 | 0.464 | 1.264 | 2.193 | 10 of 10 |
+| 1000 | 0.395 | 0.384 | 8 of 10 | 0.239 | 0.492 | 0.449 | 1.315 | 2.523 | 10 of 10 |
+
+![Figure 7. Test macro F1 (left) and log loss (right) against alpha for the full LLM probabilities and for the most likely class only, mean over 10 splits. The dashed line is alpha = 0.](results/compare_argmax/fig_compare_argmax.png)
+
+What we see:
+
+-   **Both versions help.** With either version the macro F1 rises above $\alpha = 0$ from about $\alpha = 5$, so the gain of Section 7.2 does not depend on keeping the whole probability vector.
+-   **Macro F1: a small advantage for the full probabilities at large alpha.** For $\alpha$ between 3 and 30 the most likely class is slightly better (0.389 against 0.377 at $\alpha = 10$). From $\alpha = 100$ on the full probabilities are better, and the best value is 0.418 ($\alpha = 178$) against 0.403 ($\alpha = 100$). The full probabilities win in 7 or 8 of the 10 splits for $\alpha \geq 178$, but the paired p values are between 0.05 and 0.25 (0.048 at $\alpha = 562$), so in macro F1 this is a tendency rather than a clear result.
+-   **Log loss: a clear advantage for the full probabilities.** The log loss is lower with the full probabilities in all 10 splits for every $\alpha$ from 1.78 on, with a minimum of 1.17 against 1.54. With the most likely class the log loss rises quickly for large $\alpha$ (2.52 at $\alpha = 1000$). A hard label treats an uncertain LLM answer as certain, so the posterior becomes overconfident as the AI gets more weight.
+-   **Accuracy and BCC.** At $\alpha = 178$ the accuracy is 0.582 with the full probabilities and 0.505 with the most likely class. Most of the difference is in BCC (F1 0.739 against 0.654). In both versions the AI rows under represent BCC (21% of the probability mass, 26% of the hard labels, against 57% of the patients), but with hard labels every such row counts as certain, and at large $\alpha$ this pushes the predictions away from BCC more strongly. MEL is also better with the full probabilities (0.323 against 0.296), while NEV, SCC and SEK are about the same.
+
+Our reading is that the most likely class throws away the LLM's own uncertainty: a patient with probabilities 0.5 and 0.4 counts as fully one class, exactly as a patient with 0.95. Keeping the vector lets uncertain answers contribute little and confident ones a lot, which matters most when the AI gets a large weight. This interpretation is ours and was not tested separately.
+
 # 8. Inference on the coefficients (script `05_inference.R`)
 
 The experiment above is about prediction. We now look at what the posterior says about the coefficients. Because every split has its own posterior, we study **one split** (split 1) with $\alpha = 178$, the value with the best mean macro F1. We use the $B = 200$ posterior draws of that fit and compare them with $1000$ draws from the prior (Section 2.7) and with the posterior at $\alpha = 0$ (labelled patients only).
@@ -364,7 +392,7 @@ The experiment above is about prediction. We now look at what the posterior says
 
 ## 8.1 Prior, posterior and the labelled data only
 
-**Table 9. Distribution of the 250 contrasts (50 features, 5 classes against BCC), split 1.**
+**Table 10. Distribution of the 250 contrasts (50 features, 5 classes against BCC), split 1.**
 
 | Distribution | Coefficients with 95% interval excluding 0 (of 250) | Median sd | Median abs(mean) |
 |:---|---:|---:|---:|
@@ -384,7 +412,7 @@ The last point is an artefact and not evidence. This is our reading and we did n
 
 We rank each feature by the largest value of $|{\rm posterior\ mean} / {\rm posterior\ sd}|$ over the five contrasts.
 
-**Table 10. The ten features with the strongest posterior evidence at** $\alpha = 178$, split 1.
+**Table 11. The ten features with the strongest posterior evidence at** $\alpha = 178$, split 1.
 
 | Feature | Strongest contrast | Posterior mean | Largest abs(mean/sd) | Contrasts with 95% interval excluding 0 | Same at alpha = 0 |
 |:---|:---|---:|---:|---:|---:|
@@ -401,7 +429,7 @@ We rank each feature by the largest value of $|{\rm posterior\ mean} / {\rm post
 
 The evidence is moderate even for the top features (largest ratio 3.6). The strongest are the variables found in the exploratory analysis: elevation (ACK against BCC), age (NEV against BCC), body region (hand and foot for SCC, abdomen and back for NEV, forearm for ACK), and whether the lesion grew or changed. At $\alpha = 0$ the same ratios are roughly 2 to 3.5 times larger (last column), which again shows the instability of the labelled only fit.
 
-**Table 11. Selected effects, split 1. Log odds against BCC, with 95% credible intervals, and the odds ratio.**
+**Table 12. Selected effects, split 1. Log odds against BCC, with 95% credible intervals, and the odds ratio.**
 
 | Feature and contrast | Posterior, alpha = 178: mean (95% interval) | Odds ratio (95% interval) | Posterior, alpha = 0: mean (95% interval) | Prior: mean (sd) |
 |:---|---:|---:|---:|---:|
@@ -413,20 +441,20 @@ The evidence is moderate even for the top features (largest ratio 3.6). The stro
 | region_HAND, SCC vs BCC | 4.33 (1.44, 7.54) | 75.7 (4.20, 1876.5) | 12.99 (8.33, 17.56) | 2.99 (1.97) |
 | region_FOREARM, ACK vs BCC | 2.11 (0.42, 3.97) | 8.22 (1.52, 52.7) | 8.42 (5.12, 10.78) | 1.83 (1.33) |
 
-![Figure 7. Posterior means and 95% credible intervals of the contrasts against BCC for the eight most important features, split 1: AI prior with alpha = 178 (blue) against alpha = 0 (orange).](results/inference/split_01_alpha_178/fig_forest_top.png)
+![Figure 8. Posterior means and 95% credible intervals of the contrasts against BCC for the eight most important features, split 1: AI prior with alpha = 178 (blue) against alpha = 0 (orange).](results/inference/split_01_alpha_178/fig_forest_top.png)
 
-Figure 7 shows the intervals only for the eight most important features, the first eight rows of Table 10. The intervals for all 50 features are in `results/inference/split_01_alpha_178/coef_summary.csv`.
+Figure 8 shows the intervals only for the eight most important features, the first eight rows of Table 11. The intervals for all 50 features are in `results/inference/split_01_alpha_178/coef_summary.csv`.
 
-Reading the effects (the numbers are in Table 11):
+Reading the effects (the numbers are in Table 12):
 
 -   **Age and NEV.** One standard deviation more in age (14.8 years) multiplies the odds of NEV against BCC by 0.26 (95% interval 0.11 to 0.55), in line with nevi occurring in young patients. The prior mean ($-1.33$) and the posterior mean ($-1.35$) are almost the same, so the LLM already knew this and the labelled data confirm it. The labelled only estimate ($-3.32$) is much larger.
 -   **ACK.** A lesion that is not raised has odds of ACK against BCC about 9.5 times larger (interval 3.0 to 37.2), and a lesion that did not grow about 7.1 times larger (1.5 to 33.1). For `grew` the prior mean (0.63) is far from the posterior (1.96): the AI did not expect this, and the labelled data moved the belief towards Table 3 (73.7% of ACK lesions did not grow, against 14.0% of BCC).
 -   **MEL.** A lesion that changed has odds of MEL against BCC about 8.9 times larger (1.6 to 70.7), in line with 58.1% of MEL lesions that changed.
 -   **Region.** The back for NEV (odds ratio 23.9 against BCC), the hand for SCC (75.7) and the forearm for ACK (8.2) agree with Table 3. The intervals are very wide (for the hand, 4.2 to 1877), because these regions have few patients in one labelled set.
 
-![Figure 8. Prior (dashed), posterior at alpha = 0 (orange) and posterior at alpha = 178 (blue) for the coefficient of age, against BCC, split 1.](results/inference/split_01_alpha_178/fig_density_age.png)
+![Figure 9. Prior (dashed), posterior at alpha = 0 (orange) and posterior at alpha = 178 (blue) for the coefficient of age, against BCC, split 1.](results/inference/split_01_alpha_178/fig_density_age.png)
 
-Figure 8 shows the effect of the AI prior on one coefficient. For SCC against BCC, the labelled data alone suggest a large positive effect of age (mean 2.85), while the posterior with the AI prior stays near 0.25, close to the prior. In the NEV panel the posterior also stays close to the prior, and the labelled only fit is far away. Plots for the other features are in `results/inference/split_01_alpha_178/`.
+Figure 9 shows the effect of the AI prior on one coefficient. For SCC against BCC, the labelled data alone suggest a large positive effect of age (mean 2.85), while the posterior with the AI prior stays near 0.25, close to the prior. In the NEV panel the posterior also stays close to the prior, and the labelled only fit is far away. Plots for the other features are in `results/inference/split_01_alpha_178/`.
 
 **Cautions.** This is one split, with 120 labelled patients and one random lesion per patient. The intervals use 200 draws, so their ends are noisy. The posterior at $\alpha = 178$ is a compromise with an AI that we know is biased (Section 5), and we did not correct for the many coefficients examined.
 
@@ -440,6 +468,7 @@ Figure 8 shows the effect of the AI prior on one coefficient. For SCC against BC
 4.  The AI helps most for the rare classes MEL and SCC, and does not rescue SEK.
 5.  Too much weight is harmful. At $\alpha = 1000$ accuracy falls to 0.492, because the posterior inherits the LLM's bias against BCC. This is what the theory of the paper predicts (Theorem 1), and it is the reason to tune $\alpha$.
 6.  For the coefficients, the labelled only posterior is extreme and overconfident. The AI prior stabilises it, and the posterior at $\alpha = 178$ agrees with the exploratory analysis and with clinical expectations (age for NEV, elevation and growth for ACK, change for MEL), with wide intervals.
+7.  Keeping the whole LLM probability vector is better than keeping only its most likely class, as the paper does: the best macro F1 is a little higher (0.418 against 0.403, a tendency across splits) and the log loss is clearly lower at every alpha (Section 7.5).
 
 **Limitations.**
 
@@ -462,10 +491,12 @@ Run from the project root, with the R project open (`DSC536_Project.Rproj`, renv
 | 3 | `classification/03_llm_prior.R` | `data/pad_clean.csv`, `data/metadata.csv`, API key in `~/.Renviron` | `data/llm_classification/` |
 | 4 | `classification/04_posterior_bootstrap.R` | `data/pad_clean.csv`, `llm_probs.csv` | `classification/results/posterior_bootstrap/` |
 | 5 | `classification/05_inference.R` | the output of step 4 | `classification/results/inference/` |
+| 6 | `classification/04b_argmax.R` | as step 4 | `classification/results/posterior_bootstrap_argmax/` |
+| 7 | `classification/06_compare_argmax.R` | `results_raw.csv` of steps 4 and 6 | `classification/results/compare_argmax/` |
 
 -   The LLM answers in `data/llm_classification/llm_responses.rds` are stored and must be kept, because repeating step 3 costs money and may give different answers.
--   The folder `results/posterior_bootstrap/draws/`, the file `prior_draws.rds` and `progress.log` are not tracked by git because they are large and can be recomputed. All seeds are fixed. Step 4 takes about 16 minutes of computing time summed over the 180 fits, shared over the cores, and it skips fits that already exist, so it can be restarted. Step 5 needs step 4 first.
--   Step 5 also writes `fig_forest_top.png` (Figure 7), which shows the eight features at the top of `important_predictors.csv` (change the number with `INF_TOP`), and `inference_report.md`, a short summary of the run with the table of those features.
+-   The folders `results/posterior_bootstrap/draws/` and `results/posterior_bootstrap_argmax/draws/`, the file `prior_draws.rds` and the `progress.log` files are not tracked by git because they are large and can be recomputed. All seeds are fixed. Step 4 takes about 16 minutes of computing time summed over the 180 fits, shared over the cores, and it skips fits that already exist, so it can be restarted. Step 5 needs step 4 first. Step 6 runs step 4 with the most likely class only, without changing `04_posterior_bootstrap.R`, and takes about as long. Step 7 needs steps 4 and 6 and takes a few seconds.
+-   Step 5 also writes `fig_forest_top.png` (Figure 8), which shows the eight features at the top of `important_predictors.csv` (change the number with `INF_TOP`), and `inference_report.md`, a short summary of the run with the table of those features.
 
 # References
 
