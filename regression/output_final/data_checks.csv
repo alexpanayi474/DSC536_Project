@@ -1,0 +1,12 @@
+"check","value"
+"students",1200
+"predictors used",12
+"missing or empty values",0
+"duplicated students",0
+"CGPA outside 0-4",0
+"critical-thinking score outside 0-100",0
+"CGPA skewness",0
+"% students with zero AI hours",12.3
+"correlation AI hours vs AI share of assignments",0.87
+"largest R2 of a single variable (critical thinking)",0.017
+"largest R2 of a single variable (CGPA)",0.047
