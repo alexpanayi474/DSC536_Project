@@ -37,10 +37,10 @@ classification/                 multiclass half (PAD-UFES-20 skin lesions, 6 dia
   01_clean.R                    cleaning: one row per lesion, complete cases, one lesion per patient
   02_eda.R, 02_eda.Rmd          exploratory analysis (the Rmd is the Markdown version)
   03_llm_prior.R                asks the LLM (Claude Haiku) for class probabilities, one patient per call
-  04_posterior_bootstrap.R      AI prior with the full LLM probabilities, posterior bootstrap, 10 splits
-  04b_argmax.R                  same with the most likely LLM class only (the paper's version)
+  04_posterior_bootstrap.R      AI prior, posterior bootstrap, 10 splits, run with the full LLM probabilities
+                                and with the most likely LLM class only (the paper's version), then the
+                                comparison of both versions with all baselines
   05_inference.R                posterior of the logistic regression coefficients for one split
-  06_compare_argmax.R           full probabilities against most likely class
   06_report.md                  write-up of the classification part
   results/                      tables and figures
 report/                         final report and slides
@@ -55,10 +55,9 @@ metadata file is used (`data/metadata.csv`), not the images. From the project ro
 ```r
 source("classification/01_clean.R")               # writes data/pad_clean.csv
 source("classification/02_eda.R")                 # or knit classification/02_eda.Rmd
-source("classification/04_posterior_bootstrap.R") # ~15 min, writes classification/results/posterior_bootstrap/
+source("classification/04_posterior_bootstrap.R") # ~30 min, both versions; writes classification/results/
+                                                  # posterior_bootstrap/, posterior_bootstrap_argmax/, compare/
 source("classification/05_inference.R")           # needs step 4
-source("classification/04b_argmax.R")             # ~15 min, most likely class only
-source("classification/06_compare_argmax.R")      # needs 04 and 04b, a few seconds
 ```
 
 `classification/03_llm_prior.R` calls the Anthropic API and is only needed to regenerate
