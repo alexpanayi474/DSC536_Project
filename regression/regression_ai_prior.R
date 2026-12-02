@@ -13,11 +13,15 @@
 # paper's regression experiments (Sec. 5.4, Figure 4), and choose alpha by bootstrap coverage
 # calibration (paper, Sec. 4.1.1 and 5.3).
 #
-# Sections: 1 settings | 2 data and checks | 3 LLM elicitation (switched off: the stored answers
-# are used) | 4 quality of the LLM answers | 5 method | 6 saved split | 7 random splits |
-# 8 figures. Base R, plus jsonlite and httr only if the LLM part is switched on.
+# Sections: 1 settings | 2 data and checks | 3 split and LLM elicitation (the LLM part is switched
+# off: the stored answers are used) | 4 quality of the LLM answers | 5 method | 6 saved split |
+# 7 random splits, Theorem 1 check and truth check | 8 report figures | 9 slide figures.
+# Base R, plus jsonlite and httr only if the LLM part is switched on.
 #
-# Run from the project root:  source("regression/regression_ai_prior.R")   (a few minutes)
+# Inputs : data/campus_ai_pulse_2026.csv, data/llm/llm_probs_v3.rds (stored LLM answers);
+#          data/llm/llm_split_v3.rds is recreated from the seed if it is missing.
+# Outputs: regression/output_final/ (tables and report figures) and output_final/slides/.
+# Run from the project root:  source("regression/regression_ai_prior.R")   (about 25 minutes)
 # Quick test:  Sys.setenv(N_REP = "2", B_PB = "50", B_CAL = "50") before source().
 # ==========================================================================
 
@@ -115,11 +119,22 @@ for (v in c(OUTCOMES, X_KEY)) {
 dev.off()
 
 # --------------------------------------------------------------------------
-# 3. LLM elicitation. SWITCHED OFF: with RUN_LLM = FALSE the stored answers are used.
-#    One student per request, a prompt in the style of the paper's Appendix A.1, temperature 0.7.
-#    The LLM sees only the features of a student and returns probabilities over value ranges.
+# 3. Split and LLM elicitation. The LLM part is SWITCHED OFF: with RUN_LLM = FALSE the stored
+#    answers are used. One student per request, a prompt in the style of the paper's Appendix A.1,
+#    temperature 0.7. The LLM sees only the features of a student and returns probabilities over
+#    value ranges.
 # --------------------------------------------------------------------------
-split   <- readRDS(file.path(LLM_DIR, "llm_split_v3.rds"))        # 900 AI ids, 300 labelled ids
+# Split: 300 labelled and 900 AI students, from the seed. The stored file is recreated if it is
+# missing; if it exists it must agree with the seed (the stored LLM answers belong to these students).
+set.seed(SEED); perm <- sample(N)
+split <- list(seed = SEED, known_ids = data$student_id[perm[1:300]], ai_ids = data$student_id[perm[300 + 1:900]])
+SPLIT_FILE <- file.path(LLM_DIR, "llm_split_v3.rds")
+if (file.exists(SPLIT_FILE)) {
+  stored <- readRDS(SPLIT_FILE)
+  stopifnot(identical(stored$known_ids, split$known_ids), identical(stored$ai_ids, split$ai_ids))
+} else {
+  dir.create(LLM_DIR, showWarnings = FALSE, recursive = TRUE); saveRDS(split, SPLIT_FILE)
+}
 llm_rows <- match(split$ai_ids, data$student_id)
 LLM_FILE <- file.path(LLM_DIR, "llm_probs_v3.rds")                 # stored answers
 P_GPA   <- paste0("p_cgpa_", 1:8); P_SCORE <- paste0("p_score_", 1:10)
@@ -187,12 +202,18 @@ parse_answer <- function(txt) {
 
 cat("Prompt sent with every request:\n", SYSTEM_PROMPT, "\n\nExample of the student part:\n",
     student_text(llm_rows[1]), "\n", sep = "")
-if (RUN_LLM) {                                          # one request per AI student (up to 3 tries)
-  answers <- lapply(llm_rows, function(i) {
-    for (try in 1:3) { p <- parse_answer(ask_llm(student_text(i))); if (!is.null(p)) return(p); Sys.sleep(3) }
-    stop("No valid answer for student ", data$student_id[i])
-  })
-  probs <- data.frame(student_id = split$ai_ids, do.call(rbind, answers))
+if (RUN_LLM) {        # one request per AI student (up to 3 tries); answers are cached, so a stopped run resumes
+  CACHE <- file.path(LLM_DIR, "llm_responses_rerun.rds")
+  answers <- if (file.exists(CACHE)) readRDS(CACHE) else list()
+  for (k in seq_along(llm_rows)) {
+    id <- split$ai_ids[k]
+    if (!is.null(answers[[id]])) next
+    p <- NULL
+    for (try in 1:3) { p <- parse_answer(ask_llm(student_text(llm_rows[k]))); if (!is.null(p)) break; Sys.sleep(3) }
+    if (is.null(p)) stop("No valid answer for student ", id, "; ", length(answers), " answers are cached, run again to resume.")
+    answers[[id]] <- p; saveRDS(answers, CACHE)
+  }
+  probs <- data.frame(student_id = split$ai_ids, do.call(rbind, answers[split$ai_ids]))
   probs$exp_cgpa  <- drop(as.matrix(probs[P_GPA])   %*% seq(0.25, 3.75, 0.5))
   probs$exp_score <- drop(as.matrix(probs[P_SCORE]) %*% seq(5, 95, 10))
   LLM_FILE <- file.path(LLM_DIR, "llm_probs_rerun.rds"); saveRDS(probs, LLM_FILE)
@@ -362,6 +383,31 @@ by_alpha <- by_alpha[order(match(by_alpha$model, names(MODELS)), match(by_alpha$
 write.csv(by_alpha, file.path(OUT_DIR, "random_splits_by_alpha.csv"), row.names = FALSE)
 print(summary_tab, digits = 3, row.names = FALSE)
 
+# Theorem 1 check (report eq. 2.12): with alpha = N the LLM's slope gets weight N / (N + n), so the
+# bias of 1:1 pooling should be about N / (N + n) times the LLM's slope error (Table 6 slopes).
+theorem1 <- do.call(rbind, lapply(names(MODELS), function(mdl) do.call(rbind, lapply(names(OUTCOMES), function(o)
+  do.call(rbind, lapply(N_KNOWN_SET, function(nk) {
+    q <- llm_quality[llm_quality$outcome == o, ]; sfx <- if (mdl == "simple") "" else "_model2"
+    delta <- q[[paste0("slope_llm", sfx)]] - q[[paste0("slope_true", sfx)]]; w <- N_AI_REP / (N_AI_REP + nk)
+    data.frame(model = mdl, outcome = o, n_known = nk, llm_slope_error = delta, weight_of_llm = w,
+               predicted_bias = w * delta, observed_bias = summary_tab$bias[summary_tab$model == mdl &
+                 summary_tab$outcome == o & summary_tab$n_known == nk & summary_tab$setting == "pooling_1to1"])
+  }))))))
+write.csv(theorem1, file.path(OUT_DIR, "theorem1_check.csv"), row.names = FALSE)
+
+# Truth check (report Section 14): the same intervals scored against the slope on all 1200 students,
+# the paper's kind of truth, instead of the slope on the students who are not labelled.
+full_truth <- setNames(ols_all$beta, paste(ols_all$model, ols_all$outcome))
+truth_check <- do.call(rbind, lapply(split(reps, list(reps$model, reps$outcome, reps$n_known), drop = TRUE), function(s)
+  do.call(rbind, lapply(names(SETTINGS), function(nm) {
+    d <- s[SETTINGS[[nm]](s), ]; t0 <- full_truth[[paste(d$model[1], d$outcome[1])]]
+    data.frame(model = d$model[1], outcome = d$outcome[1], n_known = d$n_known[1], setting = nm,
+               rmse = sqrt(mean((d$mean - d$truth)^2)), rmse_full_truth = sqrt(mean((d$mean - t0)^2)),
+               coverage = mean(d$covers), coverage_full_truth = mean(d$lo <= t0 & t0 <= d$hi),
+               correct_sign_full_truth = mean(sign(d$mean) == sign(t0)))
+  }))))
+write.csv(truth_check, file.path(OUT_DIR, "truth_check.csv"), row.names = FALSE)
+
 # --------------------------------------------------------------------------
 # 8. Figures
 # --------------------------------------------------------------------------
@@ -419,5 +465,130 @@ legend("bottom", ncol = 2, bty = "n", xpd = TRUE, cex = 0.95, x.intersp = 0.8, t
        lty = c(1, 2, 1, 2), pch = c(16, 16, 1, 1), col = c("black", "black", "#d95f02", "#d95f02"))
 dev.off()
 }
+
+# --------------------------------------------------------------------------
+# 9. Figures for the slides (larger text, 100 labelled students), in output_final/slides/
+# --------------------------------------------------------------------------
+SLIDE_DIR <- file.path(OUT_DIR, "slides"); dir.create(SLIDE_DIR, showWarnings = FALSE)
+BLUE <- "#1F77B4"; NAVY <- "#0B2F42"; ORANGE <- "#D95F02"; DARK <- "#404040"
+alab <- function(a) ifelse(a >= 1000, paste0(a / 1000, "k"), a)
+two_panels <- function(file) {
+  png(file.path(SLIDE_DIR, file), width = 1800, height = 800, res = 150)
+  par(mfrow = c(1, 2), oma = c(2.4, 0, 0, 0), mar = c(4.2, 4.6, 2.8, 1.2), cex = 1.2)
+}
+legend_below <- function(...) {
+  par(fig = c(0, 1, 0, 1), oma = c(0, 0, 0, 0), mar = c(0, 0, 0, 0), new = TRUE)
+  plot(0, 0, type = "n", bty = "n", xaxt = "n", yaxt = "n")
+  legend("bottom", horiz = TRUE, bty = "n", xpd = TRUE, cex = 1, ...)
+}
+
+# (a) the three settings on the saved split, coverage over the random splits (one figure per model)
+for (mdl in names(MODELS)) {
+  s0 <- saved[saved$model == mdl & saved$n_known == 100, ]
+  meth <- list(list(lab = "real data only", set = "real_data_only", col = DARK, pick = function(d) d[d$alpha == 0, ]),
+               list(lab = "alpha by calibration", set = "calibrated", col = ORANGE, pick = function(d) d[d$cal_best, ]),
+               list(lab = "1:1 pooling (alpha = N)", set = "pooling_1to1", col = BLUE, pick = function(d) d[d$pooled, ]))
+  yy <- rev(seq_along(meth))
+  png(file.path(SLIDE_DIR, if (mdl == "simple") "slide_m1_100.png" else "slide_m2_100.png"), width = 1800, height = 820, res = 150)
+  layout(matrix(1:2, 1), widths = c(1.55, 1)); par(oma = c(0, 0, 0, 0), cex = 1.05)
+  for (o in names(OUTCOMES)) {
+    par(mar = if (o == "critical_thinking") c(4.6, 12.5, 3.2, 4.6) else c(4.6, 1.2, 3.2, 4.6))
+    d <- s0[s0$outcome == o, ]
+    ci <- t(vapply(meth, function(m) { r <- m$pick(d); c(r$mean[1], r$lo[1], r$hi[1]) }, numeric(3)))
+    plot(NA, xlim = range(c(ci, d$truth[1], 0)), ylim = c(0.5, length(meth) + 0.5), yaxt = "n", ylab = "",
+         xlab = "effect of +1 AI hour per week",
+         main = sprintf("%s (%s100 labelled)", lab[[o]], if (mdl == "simple") "" else "Model 2, "))
+    if (o == "critical_thinking") axis(2, at = yy, labels = vapply(meth, `[[`, "", "lab"), las = 1, tick = FALSE, cex.axis = 0.9)
+    abline(v = d$truth[1], lty = 2, lwd = 1.5); abline(v = 0, col = "grey70")
+    mc <- vapply(meth, `[[`, "", "col")
+    segments(ci[, 2], yy, ci[, 3], yy, lwd = 4, col = mc); points(ci[, 1], yy, pch = 16, cex = 1.4, col = mc)
+    cov <- vapply(meth, function(m) summary_tab$coverage[summary_tab$model == mdl & summary_tab$outcome == o &
+                                                         summary_tab$n_known == 100 & summary_tab$setting == m$set], 0)
+    text(par("usr")[2], yy, sprintf("%.0f%%", 100 * cov), pos = 4, xpd = NA, cex = 0.9)
+    mtext("coverage", side = 3, at = par("usr")[2], adj = 0, line = 0.3, cex = 0.8)
+  }
+  dev.off()
+}
+
+# (b) the estimate against alpha on the saved split (Model 1); triangle = alpha chosen by calibration
+two_panels("slide_estimate_alpha.png")
+for (o in names(OUTCOMES)) {
+  d <- saved[saved$model == "simple" & saved$outcome == o & saved$n_known == 100, ]; d <- d[order(d$alpha), ]
+  xp <- seq_len(nrow(d))
+  plot(NA, xlim = c(0.5, nrow(d) + 0.5), ylim = range(c(d$lo, d$hi, d$truth[1], 0)), xaxt = "n", xlab = "alpha",
+       ylab = "slope of AI hours", main = sprintf("%s, 100 labelled", lab[[o]]))
+  axis(1, xp, alab(d$alpha), gap.axis = 0); abline(h = 0, col = "grey70"); abline(h = d$truth[1], lty = 2)
+  arrows(xp, d$lo, xp, d$hi, angle = 90, code = 3, length = 0.03, lwd = 2, col = BLUE)
+  points(xp, d$mean, pch = 16, col = BLUE)
+  k <- which(d$cal_best); points(xp[k], d$mean[k], pch = 2, cex = 2.6, lwd = 2, col = ORANGE)
+}
+legend_below(legend = c("posterior mean and 90% interval", "truth", "alpha chosen by calibration"),
+             lty = c(1, 2, NA), pch = c(16, NA, 2), lwd = c(2, 1, 2), col = c(BLUE, "black", ORANGE))
+dev.off()
+
+# (c) one AI student's LLM answer (student S0510), with the LLM mean and the true score
+pr <- unlist(probs[probs$student_id == "S0510", P_SCORE]); truth_s <- data$critical_thinking_score[data$student_id == "S0510"]
+png(file.path(SLIDE_DIR, "slide_llm_example.png"), width = 1500, height = 950, res = 160)
+par(mar = c(4.6, 4.4, 2.8, 1), cex = 1.1)
+b <- barplot(pr, names.arg = paste0(seq(0, 90, 10), "-", seq(10, 100, 10)), col = BLUE, border = NA, ylim = c(0, 0.38),
+             ylab = "LLM probability", xlab = "critical-thinking score range", las = 1, cex.names = 0.75,
+             main = "One AI student: the LLM's answer (S0510, 2.1 AI hours a week)")
+text(b, pr, ifelse(pr >= 0.1, sprintf("%.0f%%", 100 * pr), ""), pos = 3, cex = 0.9, font = 2, col = NAVY)
+xpos <- function(v) approx(seq(5, 95, 10), b, v)$y
+m_s <- sum(pr * seq(5, 95, 10))
+abline(v = xpos(m_s), col = BLUE, lwd = 3, lty = 2); abline(v = xpos(truth_s), col = NAVY, lwd = 3)
+legend("topleft", bty = "n", lwd = 3, lty = c(2, 1), col = c(BLUE, NAVY),
+       legend = c(sprintf("LLM mean %.0f", m_s), sprintf("true score %d", truth_s)))
+dev.off()
+
+# (d) the LLM's belief about the slope against the truth (900 AI students), both models
+png(file.path(SLIDE_DIR, "slide_llm_belief.png"), width = 1600, height = 820, res = 160)
+par(mfrow = c(1, 2), mar = c(3.2, 7.2, 3, 1.5), cex = 1.05)
+for (o in names(OUTCOMES)) {
+  q <- llm_quality[llm_quality$outcome == o, ]
+  v <- c(q$slope_true_model2, q$slope_llm_model2, q$slope_true, q$slope_llm)          # bottom to top
+  lim <- max(abs(v)) * 1.6
+  bp <- barplot(v, horiz = TRUE, col = c(NAVY, BLUE, NAVY, BLUE), border = NA, xlim = c(-lim, lim), xaxt = "n",
+                names.arg = c("Model 2: truth", "Model 2: LLM", "Model 1: truth", "Model 1: LLM"), las = 1,
+                main = lab[[o]], space = c(0.2, 0.2, 0.7, 0.2))
+  abline(v = 0, col = "grey40")
+  text(v, bp, sprintf(paste0("%+.", if (o == "cgpa") 3 else 2, "f"), v), pos = ifelse(v < 0, 2, 4), cex = 0.95,
+       font = 2, col = NAVY, xpd = NA)
+  mtext("slope of AI hours", side = 1, line = 1)
+}
+dev.off()
+
+# (e) error and coverage against alpha (Model 1), with the coverage that calibration sees
+png(file.path(SLIDE_DIR, "slide_alpha_trade.png"), width = 1800, height = 1300, res = 160)
+par(mfrow = c(2, 2), oma = c(2.6, 0, 0, 0), mar = c(4, 6, 2.6, 1), mgp = c(4.2, 0.9, 0), cex = 1.05)
+ba1 <- by_alpha[by_alpha$model == "simple", ]
+for (row in c("rmse", "coverage")) for (o in names(OUTCOMES)) {
+  s <- ba1[ba1$outcome == o, ]; al <- sort(unique(s$alpha)); xp <- seq_along(al)
+  plot(NA, xlim = range(xp), ylim = if (row == "coverage") c(0, 1) else range(s$rmse), xaxt = "n", xlab = "alpha", las = 1,
+       ylab = if (row == "rmse") "error (RMSE)" else "coverage of 90% interval", main = lab[[o]])
+  axis(1, xp, alab(al), gap.axis = 0)
+  if (row == "rmse") {
+    for (nk in c(100, 300)) { q2 <- s[s$n_known == nk, ]; q2 <- q2[order(q2$alpha), ]
+      lines(xp, q2$rmse, type = "b", pch = 16, lwd = 2, col = BLUE, lty = if (nk == 100) 1 else 2) }
+  } else {
+    abline(h = LEVEL, lty = 3); q2 <- s[s$n_known == 100, ]; q2 <- q2[order(q2$alpha), ]
+    lines(xp, q2$coverage, type = "b", pch = 16, lwd = 2, col = NAVY)
+    lines(xp, q2$cal_cov, type = "b", pch = 1, lwd = 2, lty = 2, col = ORANGE)
+  }
+}
+par(fig = c(0, 1, 0, 1), oma = c(0, 0, 0, 0), mar = c(0, 0, 0, 0), new = TRUE)
+plot(0, 0, type = "n", bty = "n", xaxt = "n", yaxt = "n")
+legend("bottom", horiz = TRUE, bty = "n", xpd = TRUE, cex = 0.95,
+       legend = c("error, 100 labelled", "error, 300 labelled", "actual coverage (100)", "what calibration sees (100)"),
+       lty = c(1, 2, 1, 2), pch = c(16, 16, 16, 1), lwd = 2, col = c(BLUE, BLUE, NAVY, ORANGE))
+dev.off()
+
+# (f) the data: the two outcomes and AI hours, stacked for a half-width panel
+png(file.path(SLIDE_DIR, "slide_distributions_tall.png"), width = 1000, height = 1300, res = 160)
+par(mfrow = c(3, 1), mar = c(3.8, 4.4, 2.4, 1), cex = 1)
+for (v in c(OUTCOMES, X_KEY)) hist(raw[[v]], breaks = 40, main = c(critical_thinking_score = "Critical-thinking score (0-100)",
+  cgpa = "CGPA (0-4)", ai_hours_per_week = "AI hours per week")[[v]], xlab = "", ylab = "students", col = BLUE,
+  border = "white", las = 1)
+dev.off()
 
 cat("\nOutputs in", normalizePath(OUT_DIR), ":", paste(list.files(OUT_DIR), collapse = ", "), "\n")
