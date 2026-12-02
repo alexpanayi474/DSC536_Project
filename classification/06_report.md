@@ -169,7 +169,7 @@ The cost is that we use 794 of the 1163 complete lesions, chosen at random. A di
 
 Two limits of the data. The results apply to patients with complete records, in which the benign classes are under represented (SEK has 20 patients and MEL 31). And `grew` and `changed` have many `UNK` answers, almost none for ACK (Table 3), which may reflect how the form was filled in and could carry information about the class. We kept them and did not check how much of the performance they explain.
 
-# 4. Exploratory analysis (script `02_eda.R`)
+# 4. Exploratory analysis (`02_eda.Rmd`)
 
 The exploratory analysis is descriptive and uses only the cleaned data, without the LLM. Classes are very unbalanced: BCC has 56.5% of the patients and SEK 2.5% (Table 1, Figure 1).
 
@@ -254,7 +254,7 @@ The splits are the same for every $\alpha$, so differences between values of $\a
 **References on the same splits.**
 
 -   *Always predict BCC.*
--   *LLM most likely class*: the argmax of the LLM probabilities, with no model.
+-   *LLM alone (no model)*: the most likely class of the LLM probabilities, with no model.
 -   *Fit on AI probabilities only*: a logistic regression on the soft AI rows alone (the limit $\alpha \to \infty$).
 -   *Fit on labelled patients only*: an ordinary fit with equal weights, close to $\alpha = 0$ but a single fit and not an average of bootstrap draws.
 
@@ -267,11 +267,11 @@ The splits are the same for every $\alpha$, so differences between values of $\a
 | Reference | Macro F1 (sd) | Macro recall | Macro precision | Accuracy (sd) | Log loss |
 |:---|---:|---:|---:|---:|---:|
 | Always predict BCC | 0.121 (0.000) | 0.167 | 0.095 | 0.570 (0.000) | not defined |
-| LLM most likely class | 0.340 (0.038) | 0.421 | 0.374 | 0.397 (0.036) | 1.483 |
+| LLM alone (no model) | 0.340 (0.038) | 0.421 | 0.374 | 0.397 (0.036) | 1.483 |
 | Fit on AI probabilities only | 0.360 (0.046) | 0.440 | 0.394 | 0.420 (0.039) | 1.446 |
 | Fit on labelled patients only | 0.343 (0.034) | 0.343 | 0.368 | 0.553 (0.038) | 5.109 |
 
-The fit on labelled patients only has a macro F1 of 0.343, about the same as the LLM argmax (0.340) and a little below the fit on AI probabilities only (0.360). Its log loss of 5.1 shows that it is overconfident. Our reading, which we did not test, is that with 120 patients and 50 features the model nearly separates the training data and gives extreme probabilities. The LLM argmax and the AI fit have good recall, because they predict the rare classes, but low accuracy, because they under predict BCC.
+The fit on labelled patients only has a macro F1 of 0.343, about the same as the LLM alone (0.340) and a little below the fit on AI probabilities only (0.360). Its log loss of 5.1 shows that it is overconfident. Our reading, which we did not test, is that with 120 patients and 50 features the model nearly separates the training data and gives extreme probabilities. The LLM alone and the AI fit have good recall, because they predict the rare classes, but low accuracy, because they under predict BCC.
 
 ## 7.2 Performance against alpha
 
@@ -290,9 +290,13 @@ The fit on labelled patients only has a macro F1 of 0.343, about the same as the
 | 562   | 0.411 (0.067) |        0.471 |           0.412 | 0.532 (0.052) |    1.264 |
 | 1000  | 0.395 (0.058) |        0.465 |           0.405 | 0.492 (0.040) |    1.315 |
 
-![Figure 5. Test macro F1 against alpha, mean and one standard deviation over 10 splits. The horizontal lines are the references of Table 4.](results/posterior_bootstrap/fig_macro_f1_vs_alpha.png)
+![Figure 5. Test macro F1 against alpha, mean over 10 splits, for the AI prior with the full LLM probabilities and with the most likely class only (Section 7.5). The horizontal lines are alpha = 0 and the references of Table 4.](results/posterior_bootstrap/fig_macro_f1.png)
 
-![Figure 6. Macro recall, macro precision and accuracy against alpha.](results/posterior_bootstrap/fig_metrics_vs_alpha.png)
+![Figure 6a. Test macro recall against alpha.](results/posterior_bootstrap/fig_macro_recall.png)
+
+![Figure 6b. Test macro precision against alpha.](results/posterior_bootstrap/fig_macro_precision.png)
+
+![Figure 6c. Test accuracy against alpha.](results/posterior_bootstrap/fig_accuracy.png)
 
 What we see:
 
@@ -356,7 +360,7 @@ The best $\alpha$ differs a lot between splits, from 5.6 to 562, with a median o
 -   **NEV** improves from 0.432 to 0.499.
 -   **SEK** stays very low (0.05 to 0.13): with 3 labelled and 4 test patients per split the class cannot be learned, and the LLM does not recognise it either.
 
-## 7.5 Full LLM probabilities against the most likely class (scripts `04b_argmax.R`, `06_compare_argmax.R`)
+## 7.5 Full LLM probabilities against the most likely class (script `04_posterior_bootstrap.R`)
 
 In the paper's skin disease example the AI enters through its most likely class only (Sec. 5.1). We use the whole probability vector instead (Section 2.5). To see whether this choice matters, we ran the experiment of Section 6 a second time with $p_j$ replaced by a one hot vector on the most likely class (ties broken at random), with the same splits, $\alpha$ grid, $B = 200$ and model. Each unlabelled patient then gives one row with Dirichlet parameter $\alpha / N$ instead of $K$ rows with parameters $\alpha\, p_{jk} / N$. Everything else is unchanged, so the two versions are compared within each split.
 
@@ -373,7 +377,7 @@ In the paper's skin disease example the AI enters through its most likely class 
 | 562 | 0.411 | 0.387 | 8 of 10 | 0.048 | 0.532 | 0.464 | 1.264 | 2.193 | 10 of 10 |
 | 1000 | 0.395 | 0.384 | 8 of 10 | 0.239 | 0.492 | 0.449 | 1.315 | 2.523 | 10 of 10 |
 
-![Figure 7. Test macro F1 (left) and log loss (right) against alpha for the full LLM probabilities and for the most likely class only, mean over 10 splits. The dashed line is alpha = 0.](results/compare_argmax/fig_compare_argmax.png)
+![Figure 7. Test log loss against alpha (log scale) for the full LLM probabilities and for the most likely class only, mean over 10 splits. The macro F1 of both versions is in Figure 5.](results/posterior_bootstrap/fig_log_loss.png)
 
 What we see:
 
@@ -487,15 +491,13 @@ Run from the project root, with the R project open (`DSC536_Project.Rproj`, renv
 | Step | Script | Input | Output |
 |:---|:---|:---|:---|
 | 1 | `classification/01_clean.R` | `data/metadata.csv` | `data/pad_clean.csv` |
-| 2 | `classification/02_eda.R` | `data/pad_clean.csv` | `classification/results/eda/` |
+| 2 | `classification/02_eda.Rmd` | `data/pad_clean.csv` | `classification/results/eda/` |
 | 3 | `classification/03_llm_prior.R` | `data/pad_clean.csv`, `data/metadata.csv`, API key in `~/.Renviron` | `data/llm_classification/` |
-| 4 | `classification/04_posterior_bootstrap.R` | `data/pad_clean.csv`, `llm_probs.csv` | `classification/results/posterior_bootstrap/` |
+| 4 | `classification/04_posterior_bootstrap.R` (both versions of the AI prior) | `data/pad_clean.csv`, `llm_probs.csv` | `classification/results/posterior_bootstrap/` |
 | 5 | `classification/05_inference.R` | the output of step 4 | `classification/results/inference/` |
-| 6 | `classification/04b_argmax.R` | as step 4 | `classification/results/posterior_bootstrap_argmax/` |
-| 7 | `classification/06_compare_argmax.R` | `results_raw.csv` of steps 4 and 6 | `classification/results/compare_argmax/` |
 
 -   The LLM answers in `data/llm_classification/llm_responses.rds` are stored and must be kept, because repeating step 3 costs money and may give different answers.
--   The folders `results/posterior_bootstrap/draws/` and `results/posterior_bootstrap_argmax/draws/`, the file `prior_draws.rds` and the `progress.log` files are not tracked by git because they are large and can be recomputed. All seeds are fixed. Step 4 takes about 16 minutes of computing time summed over the 180 fits, shared over the cores, and it skips fits that already exist, so it can be restarted. Step 5 needs step 4 first. Step 6 runs step 4 with the most likely class only, without changing `04_posterior_bootstrap.R`, and takes about as long. Step 7 needs steps 4 and 6 and takes a few seconds.
+-   The folders `results/posterior_bootstrap/draws/` and `results/posterior_bootstrap/draws_argmax/`, the file `prior_draws.rds` and the `progress.log` file are not tracked by git because they are large and can be recomputed. All seeds are fixed. Step 4 runs both versions of the AI prior, 180 fits each, about 16 minutes of computing time per version summed over the fits and shared over the cores. It skips fits that already exist, so it can be restarted, and with all fits saved it only redraws the tables and figures. Step 5 needs step 4 first.
 -   Step 5 also writes `fig_forest_top.png` (Figure 8), which shows the eight features at the top of `important_predictors.csv` (change the number with `INF_TOP`), and `inference_report.md`, a short summary of the run with the table of those features.
 
 # References

@@ -22,25 +22,20 @@ data/
     data_known_v2.rds           known (labelled) rows
     risposte_groq_oss20b.rds    old responses from bapr2.R (not used: split not reproducible)
 regression/                     linear-regression half (cgpa, critical_thinking_score ~ ai_hours_per_week)
-  data_check.R                  dataset quality / suitability checks
-  llm_prior_labels.R            asks the LLM for label distributions (v2: gpt-oss-20b, 15 students per call)
-  llm_prior_labels_v3.R         same in the paper's style (v3: gpt-oss-120b, one student per call, detailed prompt);
-                                LLM_TARGET = "known" also labels the 300 labelled students (for PPI);
-                                LLM_PROVIDER = "openrouter" uses a paid OpenRouter key, pinned to Groq
-  finalize_v3.R                 (only needed for a partial v3 run) analysis files from the completed answers
-  llm_bins_sensitivity.R        optional check: other output formats (finer bins, mean + SD) on 300 students
-  regression_analysis.Rmd       Markdown document: code + explanations of the whole regression analysis
-  regression_power_prior.R      AI-prior analysis: power prior + posterior bootstrap (paper Alg. 1),
-                                alpha chosen by CV and by bootstrap coverage calibration
-  output/                       tables and figures
+  regression_ai_prior.R         THE regression analysis, in one script: data checks, LLM prompt and request
+                                code (switched off, the stored answers are used), quality of the LLM answers,
+                                AI prior with the posterior bootstrap (paper Alg. 1) over a grid of alpha,
+                                alpha chosen by bootstrap coverage calibration, 100 random splits, figures
+  output_final/                 its tables and figures (used in the report)
+  (other scripts and output folders are earlier versions, kept for reference)
 classification/                 multiclass half (PAD-UFES-20 skin lesions, 6 diagnoses)
   01_clean.R                    cleaning: one row per lesion, complete cases, one lesion per patient
   02_eda.R, 02_eda.Rmd          exploratory analysis (the Rmd is the Markdown version)
   03_llm_prior.R                asks the LLM (Claude Haiku) for class probabilities, one patient per call
-  04_posterior_bootstrap.R      AI prior with the full LLM probabilities, posterior bootstrap, 10 splits
-  04b_argmax.R                  same with the most likely LLM class only (the paper's version)
+  04_posterior_bootstrap.R      AI prior, posterior bootstrap, 10 splits, run with the full LLM probabilities
+                                and with the most likely LLM class only (the paper's version), then the
+                                comparison of both versions with all baselines
   05_inference.R                posterior of the logistic regression coefficients for one split
-  06_compare_argmax.R           full probabilities against most likely class
   06_report.md                  write-up of the classification part
   results/                      tables and figures
 report/                         final report and slides
@@ -55,10 +50,9 @@ metadata file is used (`data/metadata.csv`), not the images. From the project ro
 ```r
 source("classification/01_clean.R")               # writes data/pad_clean.csv
 source("classification/02_eda.R")                 # or knit classification/02_eda.Rmd
-source("classification/04_posterior_bootstrap.R") # ~15 min, writes classification/results/posterior_bootstrap/
+source("classification/04_posterior_bootstrap.R") # ~30 min, both versions; writes classification/results/
+                                                  # posterior_bootstrap/, posterior_bootstrap_argmax/, compare/
 source("classification/05_inference.R")           # needs step 4
-source("classification/04b_argmax.R")             # ~15 min, most likely class only
-source("classification/06_compare_argmax.R")      # needs 04 and 04b, a few seconds
 ```
 
 `classification/03_llm_prior.R` calls the Anthropic API and is only needed to regenerate
@@ -69,15 +63,11 @@ source("classification/06_compare_argmax.R")      # needs 04 and 04b, a few seco
 Open `DSC536_Project.Rproj` (activates renv), then from the project root:
 
 ```r
-source("regression/data_check.R")              # ~10 s, writes regression/output/data_check/
-source("regression/regression_power_prior.R")  # ~20 min, offline, writes regression/output/
+source("regression/regression_ai_prior.R")     # a few minutes, offline, writes regression/output_final/
 ```
 
-For the v3 labels (main results, 900 AI + 300 labelled students, with the PPI comparison):
-`Sys.setenv(LLM_TAG = "v3"); source("regression/regression_power_prior.R")` (~1 h, results in
-`regression/output_v3/`). Adding `AI_LABELS = "point"` uses one prediction per student instead of the
-LLM's full distribution (the paper's regression set-up; results in `regression/output_v3_point/`).
-Knit `regression/regression_analysis.Rmd` to get the Markdown document with all results.
-
-`regression/llm_prior_labels.R` calls the Groq API and is only needed to regenerate `data/llm/`.
+It reads the dataset and the stored LLM answers (`data/llm/llm_split_v3.rds`, `data/llm/llm_probs_v3.rds`).
+The LLM request code is in the same script and only runs with `RUN_LLM <- TRUE` (it needs
+`GROQ_API_KEY` in `~/.Renviron` and costs money). Quick test:
+`Sys.setenv(N_REP = "2", B_PB = "50", B_CAL = "50")` before `source()`.
 It needs `GROQ_API_KEY` in `~/.Renviron` (never in the code) and `renv::install("httr")`.

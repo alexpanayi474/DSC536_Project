@@ -2,21 +2,39 @@
 # of Figure 1 in O'Hagan & Rockova (2025, Sec. 5.1) for PAD-UFES-20.
 # Multinomial logistic regression.
 #
+# Two versions of the AI prior are run, differing only in f_AI^Y (Y* | X*):
+#   probs   the full LLM probabilities (our version)
+#   argmax  only the most likely LLM class, as in the paper's skin example (Sec. 5.1)
+# Both use the same splits, alphas, B and seeds, so they are compared split
+# by split.
+#
 # Input : data/pad_clean.csv                    (01_clean.R)
 #         data/llm_classification/llm_probs.csv (03_llm_prior.R)
 # Output: classification/results/posterior_bootstrap/
 #   splits.rds                 the patient splits (labelled, unlabelled, test)
-#   draws/split_SS_alpha_A.rds one file per (split, alpha): metrics, posterior
-#                              predictive probabilities on the test patients,
-#                              and the B coefficient draws (used by 05_inference.R)
-#   baselines.csv              labelled only fit, AI only fit, LLM, majority class
+#   draws/, draws_argmax/      one file per (split, alpha) for each version:
+#                              metrics, posterior predictive probabilities on
+#                              the test patients, and the B coefficient draws
+#                              (draws/ is used by 05_inference.R)
+#   baselines.csv              per split: labelled only fit, AI only fit (both
+#                              versions), LLM alone, majority class
 #   baselines_summary.csv      mean and sd over splits
-#   results_raw.csv            one row per (split, alpha)
-#   results_summary.csv        mean and sd over splits for every alpha
+#   results_raw.csv            one row per (version, split, alpha)
+#   results_summary.csv        mean and sd over splits for every (version, alpha)
 #   paired_vs_alpha0.csv       difference to alpha = 0 within each split
 #   best_alpha_by_split.csv
-#   fig_macro_f1_vs_alpha.png, fig_metrics_vs_alpha.png,
-#   fig_per_split.png, fig_per_class_f1.png
+#   compare_by_alpha.csv       the two versions for every alpha, paired
+#                              difference (probabilities minus most likely
+#                              class), splits where the probabilities win,
+#                              paired t-test p
+#   summary_all.csv            one row per method: both versions at their best
+#                              alpha, alpha = 0 and every baseline
+#   fig_macro_f1.png, fig_accuracy.png, fig_log_loss.png,
+#   fig_macro_recall.png, fig_macro_precision.png
+#                              one metric each against alpha: both versions
+#                              and all baselines
+#   fig_per_class_f1.png       F1 of each class against alpha, both versions
+#   fig_per_split.png          macro F1 of every split against alpha
 #   progress.log
 #
 # Usage, from the project root: source("classification/04_posterior_bootstrap.R")
@@ -24,7 +42,8 @@
 #   Number of worker processes:              Sys.setenv(PB_CORES = "10")
 # Finished (split, alpha) files are skipped, so the script can be stopped and
 # started again, and new alphas can be added to ALPHAS without redoing old ones.
-# The draws folder is large (coefficients of every draw); keep it out of git.
+# With all draws saved, a run only refits the baselines and redraws the tables
+# and figures. The draws folders are large; keep them out of git.
 #
 # ---------------------------------------------------------------------------
 # The method
@@ -85,10 +104,12 @@ library(parallel)
 DATA_DIR  <- "data"
 CLEAN     <- file.path(DATA_DIR, "pad_clean.csv")
 PROBS     <- file.path(DATA_DIR, "llm_classification", "llm_probs.csv")
-OUT_DIR   <- file.path("classification", "results", "posterior_bootstrap")
-DRAW_DIR  <- file.path(OUT_DIR, "draws")
-dir.create(DRAW_DIR, showWarnings = FALSE, recursive = TRUE)
-LOG_FILE  <- file.path(OUT_DIR, "progress.log")
+PB_DIR    <- file.path("classification", "results", "posterior_bootstrap")
+LOG_FILE  <- file.path(PB_DIR, "progress.log")
+dir.create(PB_DIR, showWarnings = FALSE, recursive = TRUE)
+# the two versions of f_AI^Y (the LLM part of the AI prior)
+PRIORS    <- c("probs", "argmax")
+draw_dir_of <- function(p) file.path(PB_DIR, if (p == "argmax") "draws_argmax" else "draws")
 
 QUICK     <- identical(Sys.getenv("PB_QUICK"), "1")
 SEED      <- 536
@@ -122,6 +143,7 @@ X_all <- as.matrix(pad[feat_cols])
 y_all <- match(pad$diagnostic, CLASSES)
 P_all <- as.matrix(probs[paste0("p_", CLASSES)])
 P_all <- P_all / rowSums(P_all)
+P_llm <- P_all             # LLM probabilities as given (also the "LLM alone" baseline)
 n_all <- nrow(pad)
 
 cat("Patients:", n_all, " features:", length(feat_cols), "\n")
@@ -141,7 +163,11 @@ make_split <- function(s) {
   list(lab = which(role == "lab"), unl = which(role == "unl"), test = which(role == "test"))
 }
 splits <- lapply(seq_len(N_SPLITS), make_split)
-saveRDS(splits, file.path(OUT_DIR, "splits.rds"))
+saveRDS(splits, file.path(PB_DIR, "splits.rds"))
+# random number state after the splits; both versions start section 5 from
+# it, so the baselines and the warm starts use the same random numbers in
+# both versions (and the argmax version matches the earlier 04b_argmax.R)
+RNG_AFTER_SPLITS <- .Random.seed
 cat("Split sizes (labelled / unlabelled / test):", paste(lengths(splits[[1]]), collapse = " / "), "\n")
 
 # ---------------------------------------------------------------------------
@@ -149,6 +175,7 @@ cat("Split sizes (labelled / unlabelled / test):", paste(lengths(splits[[1]]), c
 # ---------------------------------------------------------------------------
 onehot <- function(k) { m <- matrix(0, length(k), K); m[cbind(seq_along(k), k)] <- 1; m }
 
+# P_all (the LLM part of F_AI) is set for each version in section 5.
 # numeric features scaled with the labelled and unlabelled features of the
 # split (no labels used); the test patients never enter the scaling
 prep_split <- function(sp) {
@@ -217,210 +244,330 @@ run_draws <- function(ts, s, alpha) {
 }
 
 # ---------------------------------------------------------------------------
-# 5. Baselines (cheap, run here)
+# 5. Baselines and posterior draws, once for each version of f_AI
 # ---------------------------------------------------------------------------
-cat("\nFitting the baselines on", N_SPLITS, "splits ...\n")
-base_rows <- list()
-for (s in seq_len(N_SPLITS)) {
-  d  <- prep_split(splits[[s]]); n <- d$n
-  sp <- splits[[s]]
-  f_lab <- fit_lr(d$X_fit[1:n, , drop = FALSE], d$Y_fit[1:n, , drop = FALSE], rep(1, n))
-  ai <- (n + 1):nrow(d$X_fit)
-  f_ai  <- fit_lr(d$X_fit[ai, , drop = FALSE], d$Y_fit[ai, , drop = FALSE], d$mass / sum(d$mass) * d$N)
-  maj   <- which.max(tabulate(y_all[sp$lab], K))
-  base_rows[[s]] <- rbind(
-    data.frame(split = s, model = "labelled_only_fit", t(metrics(predict(f_lab, d$X_tst), d$y_tst))),
-    data.frame(split = s, model = "ai_only_fit",       t(metrics(predict(f_ai, d$X_tst), d$y_tst))),
-    data.frame(split = s, model = "llm_argmax",        t(metrics(P_all[sp$test, , drop = FALSE], d$y_tst))),
-    data.frame(split = s, model = "majority_class",    t(metrics_from_pred(rep(maj, length(d$y_tst)), d$y_tst))))
-}
-baselines <- do.call(rbind, base_rows)
-write.csv(baselines, file.path(OUT_DIR, "baselines.csv"), row.names = FALSE)
+# Both versions start from the random number state after the splits, so the
+# baselines and the warm starts use the same random numbers in both.
+base_rows <- list(); res_rows <- list()
+for (PRIOR_Y in PRIORS) {
+  cat("\n=================== f_AI from the LLM:", PRIOR_Y, "===================\n")
+  DRAW_DIR <- draw_dir_of(PRIOR_Y)
+  dir.create(DRAW_DIR, showWarnings = FALSE, recursive = TRUE)
+  P_all <- P_llm
+  if (PRIOR_Y == "argmax") {
+    # one hot on the most probable class, ties at random (paper, Sec. 5.1)
+    set.seed(SEED)
+    P_all <- diag(K)[max.col(P_all, ties.method = "random"), ]
+  }
+  assign(".Random.seed", RNG_AFTER_SPLITS, envir = globalenv())
 
+  # baselines; the labelled only fit, LLM alone and majority class do not
+  # depend on the version, so they are kept from the first one only
+  cat("Fitting the baselines on", N_SPLITS, "splits ...\n")
+  for (s in seq_len(N_SPLITS)) {
+    d  <- prep_split(splits[[s]]); n <- d$n
+    sp <- splits[[s]]
+    f_lab <- fit_lr(d$X_fit[1:n, , drop = FALSE], d$Y_fit[1:n, , drop = FALSE], rep(1, n))
+    ai <- (n + 1):nrow(d$X_fit)
+    f_ai  <- fit_lr(d$X_fit[ai, , drop = FALSE], d$Y_fit[ai, , drop = FALSE], d$mass / sum(d$mass) * d$N)
+    maj   <- which.max(tabulate(y_all[sp$lab], K))
+    rows <- data.frame(split = s, model = paste0("ai_only_fit_", PRIOR_Y),
+                       t(metrics(predict(f_ai, d$X_tst), d$y_tst)))
+    if (PRIOR_Y == PRIORS[1]) rows <- rbind(
+      data.frame(split = s, model = "labelled_only_fit", t(metrics(predict(f_lab, d$X_tst), d$y_tst))),
+      rows,
+      data.frame(split = s, model = "llm_alone",         t(metrics(P_llm[sp$test, , drop = FALSE], d$y_tst))),
+      data.frame(split = s, model = "majority_class",    t(metrics_from_pred(rep(maj, length(d$y_tst)), d$y_tst))))
+    base_rows[[length(base_rows) + 1]] <- rows
+  }
+
+  # posterior draws for every (split, alpha)
+  tasks <- list()
+  for (s in seq_len(N_SPLITS)) for (a in ALPHAS) {
+    f <- draw_file(s, a)
+    done <- file.exists(f) && isTRUE(readRDS(f)$B == B)
+    if (!done) tasks[[length(tasks) + 1]] <- list(s = s, alpha = a)
+  }
+  n_total <- N_SPLITS * length(ALPHAS)
+  cat(sprintf("\n%d of %d (split, alpha) tasks already done, %d to run. B = %d, %d workers.\n",
+              n_total - length(tasks), n_total, length(tasks), B, N_CORES))
+  cat("Progress is also written to", LOG_FILE, "\n")
+
+  run_task <- function(s, alpha) {
+    t0 <- Sys.time()
+    # warm start: fit with the expected weights (labelled 1 each, AI alpha * mass)
+    n  <- D$n
+    w0 <- c(rep(1, n), alpha * D$mass); w0 <- w0 / sum(w0) * n
+    use0 <- w0 > 1e-8 * max(w0)
+    INIT <<- fit_lr(D$X_fit[use0, , drop = FALSE], D$Y_fit[use0, , drop = FALSE], w0[use0])$wts
+    clusterExport(cl, "INIT")
+
+    # draws in chunks; one round = one chunk per worker, progress after each round
+    size   <- max(1, ceiling(B / (4 * N_CORES)))
+    chunks <- split(seq_len(B), ceiling(seq_len(B) / size))
+    rounds <- split(chunks, ceiling(seq_along(chunks) / N_CORES))
+    out <- list(); done <- 0
+    for (r in rounds) {
+      out  <- c(out, parLapplyLB(cl, r, run_draws, s = s, alpha = alpha))
+      done <- done + length(unlist(r))
+      cat(sprintf("\r    draws %4d / %d  (%.0f s)", done, B, as.numeric(Sys.time() - t0, units = "secs")))
+      flush.console()
+    }
+    cat("\n")
+
+    pred  <- Reduce(`+`, lapply(out, `[[`, "pred")) / B
+    coefs <- do.call(rbind, lapply(out, `[[`, "coefs"))
+    res <- list(split = s, alpha = alpha, B = B, metrics = metrics(pred, D$y_tst),
+                test_idx = splits[[s]]$test, pred = pred,
+                coefs = if (SAVE_COEF) signif(coefs, 5) else NULL,
+                coef_layout = list(rows = c("(Intercept)", colnames(X_all)), cols = CLASSES),
+                scale = D$scale, seconds = as.numeric(Sys.time() - t0, units = "secs"))
+    saveRDS(res, draw_file(s, alpha), compress = "xz")
+    cat(format(Sys.time(), "%H:%M:%S"), sprintf("%s split %d alpha %g done in %.0f s, macro F1 %.3f\n",
+        PRIOR_Y, s, alpha, res$seconds, res$metrics["macro_f1"]), file = LOG_FILE, append = TRUE)
+    res
+  }
+
+  if (length(tasks) > 0) {
+    cat(format(Sys.time(), "%Y-%m-%d %H:%M:%S"), "start", PRIOR_Y, ":", length(tasks), "tasks\n", file = LOG_FILE, append = TRUE)
+    t_start <- Sys.time()
+    cat("Starting", N_CORES, "workers ...\n")
+    cl <- makeCluster(N_CORES)
+    clusterEvalQ(cl, library(nnet))
+    clusterExport(cl, c("K", "fit_lr", "task_seed", "SEED", "DECAY", "MAXIT", "RELTOL"))
+    s_loaded <- 0
+    for (i in seq_along(tasks)) {
+      s <- tasks[[i]]$s; a <- tasks[[i]]$alpha
+      if (s != s_loaded) {             # new split: prepare it and send it to the workers
+        D <- prep_split(splits[[s]]); clusterExport(cl, "D"); s_loaded <- s
+      }
+      cat(sprintf("\n[%s] split %d of %d, alpha = %g  (task %d of %d)\n",
+                  format(Sys.time(), "%H:%M:%S"), s, N_SPLITS, a, i, length(tasks)))
+      r <- run_task(s, a)
+      elapsed <- as.numeric(Sys.time() - t_start, units = "mins")
+      cat(sprintf("    done in %.0f s: macro F1 %.3f, macro recall %.3f, macro precision %.3f, accuracy %.3f\n",
+                  r$seconds, r$metrics["macro_f1"], r$metrics["macro_recall"],
+                  r$metrics["macro_precision"], r$metrics["accuracy"]))
+      cat(sprintf("    %d / %d tasks done, %.1f min elapsed, about %.1f min left\n",
+                  i, length(tasks), elapsed, elapsed / i * (length(tasks) - i)))
+      flush.console()
+    }
+    stopCluster(cl)
+  }
+
+  res_rows[[PRIOR_Y]] <- do.call(rbind, lapply(seq_len(N_SPLITS), function(s) do.call(rbind, lapply(ALPHAS, function(a) {
+    r <- readRDS(draw_file(s, a))
+    data.frame(prior = PRIOR_Y, split = s, alpha = a, t(r$metrics), seconds = r$seconds)
+  }))))
+}
+
+# ---------------------------------------------------------------------------
+# 6. Tables
+# ---------------------------------------------------------------------------
+cat("\nCollecting results ...\n")
 METRICS <- c("macro_f1", "macro_recall", "macro_precision", "accuracy", "log_loss",
              paste0("f1_", CLASSES), paste0("recall_", CLASSES), paste0("precision_", CLASSES))
 mean_sd <- function(d) unlist(lapply(METRICS, function(v)
   setNames(c(mean(d[[v]]), sd(d[[v]])), paste0(v, c("_mean", "_sd")))))
-base_summ <- do.call(rbind, lapply(split(baselines, baselines$model), function(d)
-  data.frame(model = d$model[1], t(mean_sd(d)))))
-write.csv(base_summ, file.path(OUT_DIR, "baselines_summary.csv"), row.names = FALSE)
-print(base_summ[, c("model", "macro_f1_mean", "macro_recall_mean", "macro_precision_mean", "accuracy_mean")],
-      digits = 3, row.names = FALSE)
 
-# ---------------------------------------------------------------------------
-# 6. Run the (split, alpha) tasks one after another, the draws in parallel
-# ---------------------------------------------------------------------------
-tasks <- list()
-for (s in seq_len(N_SPLITS)) for (a in ALPHAS) {
-  f <- draw_file(s, a)
-  done <- file.exists(f) && isTRUE(readRDS(f)$B == B)
-  if (!done) tasks[[length(tasks) + 1]] <- list(s = s, alpha = a)
-}
-n_total <- N_SPLITS * length(ALPHAS)
-cat(sprintf("\n%d of %d (split, alpha) tasks already done, %d to run. B = %d, %d workers.\n",
-            n_total - length(tasks), n_total, length(tasks), B, N_CORES))
-cat("Progress is also written to", LOG_FILE, "\n")
+baselines <- do.call(rbind, base_rows)
+BASE_ORDER <- c("labelled_only_fit", "ai_only_fit_probs", "ai_only_fit_argmax", "llm_alone", "majority_class")
+baselines <- baselines[order(match(baselines$model, BASE_ORDER), baselines$split), ]
+write.csv(baselines, file.path(PB_DIR, "baselines.csv"), row.names = FALSE)
+base_summ <- do.call(rbind, lapply(BASE_ORDER, function(m)
+  data.frame(model = m, t(mean_sd(baselines[baselines$model == m, ])))))
+write.csv(base_summ, file.path(PB_DIR, "baselines_summary.csv"), row.names = FALSE)
 
-run_task <- function(s, alpha) {
-  t0 <- Sys.time()
-  # warm start: fit with the expected weights (labelled 1 each, AI alpha * mass)
-  n  <- D$n
-  w0 <- c(rep(1, n), alpha * D$mass); w0 <- w0 / sum(w0) * n
-  use0 <- w0 > 1e-8 * max(w0)
-  INIT <<- fit_lr(D$X_fit[use0, , drop = FALSE], D$Y_fit[use0, , drop = FALSE], w0[use0])$wts
-  clusterExport(cl, "INIT")
+res <- do.call(rbind, res_rows)
+write.csv(res, file.path(PB_DIR, "results_raw.csv"), row.names = FALSE)
 
-  # draws in chunks; one round = one chunk per worker, progress after each round
-  size   <- max(1, ceiling(B / (4 * N_CORES)))
-  chunks <- split(seq_len(B), ceiling(seq_len(B) / size))
-  rounds <- split(chunks, ceiling(seq_along(chunks) / N_CORES))
-  out <- list(); done <- 0
-  for (r in rounds) {
-    out  <- c(out, parLapplyLB(cl, r, run_draws, s = s, alpha = alpha))
-    done <- done + length(unlist(r))
-    cat(sprintf("\r    draws %4d / %d  (%.0f s)", done, B, as.numeric(Sys.time() - t0, units = "secs")))
-    flush.console()
-  }
-  cat("\n")
+summ <- do.call(rbind, lapply(PRIORS, function(p) do.call(rbind, lapply(ALPHAS, function(a)
+  data.frame(prior = p, alpha = a, t(mean_sd(res[res$prior == p & res$alpha == a, ])))))))
+write.csv(summ, file.path(PB_DIR, "results_summary.csv"), row.names = FALSE)
+sp_p <- summ[summ$prior == "probs", ]; sp_a <- summ[summ$prior == "argmax", ]
 
-  pred  <- Reduce(`+`, lapply(out, `[[`, "pred")) / B
-  coefs <- do.call(rbind, lapply(out, `[[`, "coefs"))
-  res <- list(split = s, alpha = alpha, B = B, metrics = metrics(pred, D$y_tst),
-              test_idx = splits[[s]]$test, pred = pred,
-              coefs = if (SAVE_COEF) signif(coefs, 5) else NULL,
-              coef_layout = list(rows = c("(Intercept)", colnames(X_all)), cols = CLASSES),
-              scale = D$scale, seconds = as.numeric(Sys.time() - t0, units = "secs"))
-  saveRDS(res, draw_file(s, alpha), compress = "xz")
-  cat(format(Sys.time(), "%H:%M:%S"), sprintf("split %d alpha %g done in %.0f s, macro F1 %.3f\n",
-      s, alpha, res$seconds, res$metrics["macro_f1"]), file = LOG_FILE, append = TRUE)
-  res
-}
-
-if (length(tasks) > 0) {
-  cat(format(Sys.time(), "%Y-%m-%d %H:%M:%S"), "start:", length(tasks), "tasks\n", file = LOG_FILE, append = TRUE)
-  t_start <- Sys.time()
-  cat("Starting", N_CORES, "workers ...\n")
-  cl <- makeCluster(N_CORES)
-  clusterEvalQ(cl, library(nnet))
-  clusterExport(cl, c("K", "fit_lr", "task_seed", "SEED", "DECAY", "MAXIT", "RELTOL"))
-  s_loaded <- 0
-  for (i in seq_along(tasks)) {
-    s <- tasks[[i]]$s; a <- tasks[[i]]$alpha
-    if (s != s_loaded) {             # new split: prepare it and send it to the workers
-      D <- prep_split(splits[[s]]); clusterExport(cl, "D"); s_loaded <- s
-    }
-    cat(sprintf("\n[%s] split %d of %d, alpha = %g  (task %d of %d)\n",
-                format(Sys.time(), "%H:%M:%S"), s, N_SPLITS, a, i, length(tasks)))
-    r <- run_task(s, a)
-    elapsed <- as.numeric(Sys.time() - t_start, units = "mins")
-    cat(sprintf("    done in %.0f s: macro F1 %.3f, macro recall %.3f, macro precision %.3f, accuracy %.3f\n",
-                r$seconds, r$metrics["macro_f1"], r$metrics["macro_recall"],
-                r$metrics["macro_precision"], r$metrics["accuracy"]))
-    cat(sprintf("    %d / %d tasks done, %.1f min elapsed, about %.1f min left\n",
-                i, length(tasks), elapsed, elapsed / i * (length(tasks) - i)))
-    flush.console()
-  }
-  stopCluster(cl)
-}
-
-# ---------------------------------------------------------------------------
-# 7. Collect results
-# ---------------------------------------------------------------------------
-cat("\nCollecting results ...\n")
-res <- do.call(rbind, lapply(seq_len(N_SPLITS), function(s) do.call(rbind, lapply(ALPHAS, function(a) {
-  r <- readRDS(draw_file(s, a)); data.frame(split = s, alpha = a, t(r$metrics), seconds = r$seconds)
-}))))
-write.csv(res, file.path(OUT_DIR, "results_raw.csv"), row.names = FALSE)
-
-summ <- do.call(rbind, lapply(ALPHAS, function(a) data.frame(alpha = a, t(mean_sd(res[res$alpha == a, ])))))
-write.csv(summ, file.path(OUT_DIR, "results_summary.csv"), row.names = FALSE)
+paired_p <- function(x) if (length(x) > 2 && sd(x) > 0) t.test(x)$p.value else NA
 
 # paired comparison with alpha = 0 inside each split (positive macro F1
 # difference = AI prior helps; for log loss negative = AI prior helps)
-r0 <- res[res$alpha == 0, c("split", "macro_f1", "log_loss")]
-paired <- do.call(rbind, lapply(ALPHAS[ALPHAS > 0], function(a) {
-  d <- merge(res[res$alpha == a, c("split", "macro_f1", "log_loss")], r0, by = "split", suffixes = c("", "_0"))
-  dd <- d$macro_f1 - d$macro_f1_0
-  data.frame(alpha = a, macro_f1_diff_mean = mean(dd), macro_f1_diff_sd = sd(dd),
-             splits_better = sum(dd > 0), splits = nrow(d),
-             paired_t_p = if (nrow(d) > 2 && sd(dd) > 0) t.test(dd)$p.value else NA,
-             log_loss_diff_mean = mean(d$log_loss - d$log_loss_0))
+paired <- do.call(rbind, lapply(PRIORS, function(p) {
+  r  <- res[res$prior == p, ]
+  r0 <- r[r$alpha == 0, c("split", "macro_f1", "log_loss")]
+  do.call(rbind, lapply(ALPHAS[ALPHAS > 0], function(a) {
+    d <- merge(r[r$alpha == a, c("split", "macro_f1", "log_loss")], r0, by = "split", suffixes = c("", "_0"))
+    dd <- d$macro_f1 - d$macro_f1_0
+    data.frame(prior = p, alpha = a, macro_f1_diff_mean = mean(dd), macro_f1_diff_sd = sd(dd),
+               splits_better = sum(dd > 0), splits = nrow(d), paired_t_p = paired_p(dd),
+               log_loss_diff_mean = mean(d$log_loss - d$log_loss_0))
+  }))
 }))
-write.csv(paired, file.path(OUT_DIR, "paired_vs_alpha0.csv"), row.names = FALSE)
+write.csv(paired, file.path(PB_DIR, "paired_vs_alpha0.csv"), row.names = FALSE)
 
-best <- do.call(rbind, lapply(split(res, res$split), function(d)
-  data.frame(split = d$split[1], best_alpha = d$alpha[which.max(d$macro_f1)],
-             best_macro_f1 = max(d$macro_f1), macro_f1_alpha0 = d$macro_f1[d$alpha == 0])))
-write.csv(best, file.path(OUT_DIR, "best_alpha_by_split.csv"), row.names = FALSE)
+best <- do.call(rbind, lapply(PRIORS, function(p) do.call(rbind, lapply(seq_len(N_SPLITS), function(s) {
+  d <- res[res$prior == p & res$split == s, ]
+  data.frame(prior = p, split = s, best_alpha = d$alpha[which.max(d$macro_f1)],
+             best_macro_f1 = max(d$macro_f1), macro_f1_alpha0 = d$macro_f1[d$alpha == 0])
+}))))
+write.csv(best, file.path(PB_DIR, "best_alpha_by_split.csv"), row.names = FALSE)
 
-a_best <- summ$alpha[which.max(summ$macro_f1_mean)]
-cat("\n===== Summary over", N_SPLITS, "splits (B =", B, ") =====\n")
-print(summ[, c("alpha", "macro_f1_mean", "macro_f1_sd", "macro_recall_mean", "macro_precision_mean", "accuracy_mean")],
-      digits = 3, row.names = FALSE)
-cat("\nBaselines:\n")
-print(base_summ[, c("model", "macro_f1_mean", "macro_f1_sd", "macro_recall_mean", "macro_precision_mean", "accuracy_mean")],
-      digits = 3, row.names = FALSE)
-cat(sprintf("\nBest alpha by mean macro F1: %g (%.3f) vs alpha = 0 (%.3f)\n",
-            a_best, max(summ$macro_f1_mean), summ$macro_f1_mean[summ$alpha == 0]))
-
-# ---------------------------------------------------------------------------
-# 8. Figures
-# ---------------------------------------------------------------------------
-cat("Drawing the figures ...\n")
-xpos <- function(a) ifelse(a == 0, log10(min(ALPHAS[ALPHAS > 0])) - 1, log10(a))
-xaxis <- function() {
-  at <- c(xpos(0), log10(10^(floor(log10(min(ALPHAS[ALPHAS > 0]))):ceiling(log10(max(ALPHAS))))))
-  axis(1, at = at, labels = c("0", format(10^at[-1], scientific = FALSE, drop0trailing = TRUE)))
-}
-band_plot <- function(v, ylab, main, baselines_on = TRUE, legend_pos = "bottomleft") {
-  mu <- summ[[paste0(v, "_mean")]]; sdv <- summ[[paste0(v, "_sd")]]; x <- xpos(summ$alpha)
-  bl <- if (baselines_on) setNames(base_summ[[paste0(v, "_mean")]], base_summ$model) else NULL
-  yl <- range(c(mu - sdv, mu + sdv, bl), na.rm = TRUE)
-  plot(x, mu, type = "n", ylim = yl, xaxt = "n", xlab = expression(alpha), ylab = ylab, main = main)
-  xaxis(); abline(v = (xpos(0) + log10(min(ALPHAS[ALPHAS > 0]))) / 2, col = "grey85")
-  polygon(c(x, rev(x)), c(mu - sdv, rev(mu + sdv)), col = adjustcolor("steelblue", 0.2), border = NA)
-  lines(x, mu, type = "b", pch = 19, col = "steelblue")
-  if (baselines_on) {
-    cols <- c(labelled_only_fit = "black", ai_only_fit = "darkred", llm_argmax = "darkgreen", majority_class = "grey40")
-    ltys <- c(labelled_only_fit = 2, ai_only_fit = 3, llm_argmax = 4, majority_class = 5)
-    for (b in names(cols)) if (!is.na(bl[b])) abline(h = bl[b], col = cols[b], lty = ltys[b])
-    legend(legend_pos, bty = "n", cex = 0.75,
-           legend = c("AI prior posterior (mean +/- 1 sd)", "Labelled only fit", "AI labels only fit",
-                      "LLM argmax", "Majority class"),
-           lty = c(1, ltys), pch = c(19, NA, NA, NA, NA), col = c("steelblue", cols))
+# the two versions against each other, paired within each split
+d2 <- merge(res[res$prior == "probs", ], res[res$prior == "argmax", ],
+            by = c("split", "alpha"), suffixes = c("_prob", "_argmax"))
+cmp <- do.call(rbind, lapply(ALPHAS, function(a) {
+  s <- d2[d2$alpha == a, ]
+  row <- data.frame(alpha = a)
+  for (m in c("macro_f1", "accuracy", "log_loss")) {
+    x <- s[[paste0(m, "_prob")]]; y <- s[[paste0(m, "_argmax")]]; diff <- x - y
+    row[[paste0(m, "_prob")]]      <- mean(x)
+    row[[paste0(m, "_argmax")]]    <- mean(y)
+    row[[paste0(m, "_diff")]]      <- mean(diff)
+    # for log loss lower is better
+    row[[paste0(m, "_prob_wins")]] <- if (m == "log_loss") sum(diff < 0) else sum(diff > 0)
+    row[[paste0(m, "_p")]]         <- paired_p(diff)
   }
+  row
+}))
+write.csv(cmp, file.path(PB_DIR, "compare_by_alpha.csv"), row.names = FALSE)
+
+# one row per method; the best alpha of each version is chosen by mean test
+# macro F1, as in the paper's Figure 1 (optimistic: alpha picked on the test sets)
+SUMM_METRICS <- c("macro_f1", "macro_recall", "macro_precision", "accuracy", "log_loss")
+row_of <- function(method, alpha, d) {
+  out <- data.frame(method = method, alpha = alpha)
+  for (m in SUMM_METRICS) {
+    out[[paste0(m, "_mean")]] <- d[[paste0(m, "_mean")]]
+    out[[paste0(m, "_sd")]]   <- d[[paste0(m, "_sd")]]
+  }
+  out
+}
+bp <- which.max(sp_p$macro_f1_mean); ba <- which.max(sp_a$macro_f1_mean)
+bl <- function(m) base_summ[base_summ$model == m, ]
+summary_all <- rbind(
+  row_of("AI prior, f_AI from LLM probabilities (best alpha)",              sp_p$alpha[bp], sp_p[bp, ]),
+  row_of("AI prior, f_AI from LLM most likely class, paper (best alpha)",   sp_a$alpha[ba], sp_a[ba, ]),
+  row_of("No AI, alpha = 0 (Bayesian bootstrap)",                           0,              sp_p[sp_p$alpha == 0, ]),
+  row_of("Labelled only fit",                                               NA, bl("labelled_only_fit")),
+  row_of("AI only fit, LLM probabilities",                                  NA, bl("ai_only_fit_probs")),
+  row_of("AI only fit, LLM most likely class",                              NA, bl("ai_only_fit_argmax")),
+  row_of("LLM alone (no model)",                                            NA, bl("llm_alone")),
+  row_of("Majority class",                                                  NA, bl("majority_class")))
+write.csv(summary_all, file.path(PB_DIR, "summary_all.csv"), row.names = FALSE)
+
+show <- summary_all[, c("method", "alpha", paste0(SUMM_METRICS, "_mean"))]
+show[-(1:2)] <- lapply(show[-(1:2)], round, 3)
+cat("\n===== All methods, mean over", N_SPLITS, "splits (B =", B, ") =====\n")
+print(show, row.names = FALSE)
+
+show <- cmp[, c("alpha", "macro_f1_prob", "macro_f1_argmax", "macro_f1_prob_wins", "macro_f1_p",
+                "log_loss_prob", "log_loss_argmax", "log_loss_prob_wins")]
+show[-1] <- lapply(show[-1], round, 3)
+cat("\nLLM probabilities against most likely class (wins out of", N_SPLITS, "splits):\n")
+print(show, row.names = FALSE)
+
+# ---------------------------------------------------------------------------
+# 7. Figures
+# ---------------------------------------------------------------------------
+# One figure per metric, in the style of the paper's Figure 1: the posterior
+# predictive of both versions against alpha (log scale), the baselines as
+# horizontal lines, the legend to the right of the plot.
+cat("\nDrawing the figures ...\n")
+COL_P <- "#1b64be"; COL_A <- "#d85a30"
+LAB_P <- "AI prior, f_AI = LLM probabilities"
+LAB_A <- "AI prior, f_AI = LLM most likely class (paper)"
+a_pos <- ALPHAS[ALPHAS > 0]
+x_ticks <- 10^(floor(log10(min(a_pos))):ceiling(log10(max(a_pos))))
+x_axis <- function() axis(1, at = x_ticks, labels = format(x_ticks, scientific = FALSE, drop0trailing = TRUE))
+big_text <- function() par(cex = 1, cex.lab = 1.4, cex.axis = 1.2, cex.main = 1.4, mgp = c(3.5, 1, 0))
+
+# horizontal reference lines; the majority class only where it is informative
+refs <- function(m) {
+  r <- list(
+    list(lab = "No AI, alpha = 0 (Bayesian bootstrap)", v = sp_p[sp_p$alpha == 0, paste0(m, "_mean")], col = "grey70", lty = 1, lwd = 5),
+    list(lab = "Labelled only fit",                     v = bl("labelled_only_fit")[[paste0(m, "_mean")]],  col = "black",   lty = 2),
+    list(lab = "AI only fit, LLM probabilities",        v = bl("ai_only_fit_probs")[[paste0(m, "_mean")]],  col = COL_P,     lty = 3),
+    list(lab = "AI only fit, LLM most likely class",    v = bl("ai_only_fit_argmax")[[paste0(m, "_mean")]], col = COL_A,     lty = 3),
+    list(lab = "LLM alone (no model)",                  v = bl("llm_alone")[[paste0(m, "_mean")]],          col = "#2e8b57", lty = 4))
+  if (m == "accuracy")
+    r[[length(r) + 1]] <- list(lab = "Majority class (always BCC)", v = bl("majority_class")$accuracy_mean, col = "grey60", lty = 5)
+  r
 }
 
-png(file.path(OUT_DIR, "fig_macro_f1_vs_alpha.png"), width = 1300, height = 900, res = 150)
-band_plot("macro_f1", "Test macro F1",
-          sprintf("Logistic regression with AI prior (%d splits, B = %d)", N_SPLITS, B))
+metric_fig <- function(m, ylab, main, file, log_y = FALSE) {
+  x  <- a_pos
+  yp <- sp_p[sp_p$alpha > 0, paste0(m, "_mean")]
+  ya <- sp_a[sp_a$alpha > 0, paste0(m, "_mean")]
+  r  <- refs(m)
+  yl <- range(c(yp, ya, sapply(r, `[[`, "v")), na.rm = TRUE)
+  yl <- if (log_y) yl * c(0.95, 1.05) else yl + c(-1, 1) * 0.04 * diff(yl)
+  png(file.path(PB_DIR, file), width = 2000, height = 900, res = 150)
+  layout(matrix(1:2, 1), widths = c(2.6, 1.4))
+  big_text(); par(mar = c(5, 5.5, 3.5, 1))
+  plot(x, yp, type = "n", log = if (log_y) "xy" else "x", ylim = yl, xaxt = "n", yaxt = if (log_y) "n" else "s",
+       las = 1, xlab = expression("Concentration parameter " * alpha), ylab = ylab, main = main)
+  x_axis()
+  if (log_y) axis(2, at = c(1, 1.5, 2, 3, 5, 10), las = 1)
+  for (h in r) abline(h = h$v, col = h$col, lty = h$lty, lwd = if (is.null(h$lwd)) 2 else h$lwd)
+  lines(x, yp, type = "o", pch = 19, col = COL_P, lwd = 2.5, cex = 1.1)
+  lines(x, ya, type = "o", pch = 17, col = COL_A, lwd = 2.5, cex = 1.1)
+  par(mar = c(5, 0, 3.5, 0)); plot.new()
+  legend("left", bty = "n", cex = 1.15, y.intersp = 1.3,
+         legend = c(LAB_P, LAB_A, sapply(r, `[[`, "lab")),
+         col = c(COL_P, COL_A, sapply(r, `[[`, "col")),
+         lty = c(1, 1, sapply(r, `[[`, "lty")),
+         lwd = c(2.5, 2.5, sapply(r, function(h) if (is.null(h$lwd)) 2 else h$lwd)),
+         pch = c(19, 17, rep(NA, length(r))))
+  invisible(dev.off())
+}
+
+metric_fig("macro_f1",        "Test macro F1",        sprintf("Test macro F1, mean over %d splits", N_SPLITS),        "fig_macro_f1.png")
+metric_fig("accuracy",        "Test accuracy",        sprintf("Test accuracy, mean over %d splits", N_SPLITS),        "fig_accuracy.png")
+metric_fig("log_loss",        "Test log loss (log scale)", sprintf("Test log loss (lower is better), mean over %d splits", N_SPLITS),
+           "fig_log_loss.png", log_y = TRUE)
+metric_fig("macro_recall",    "Test macro recall",    sprintf("Test macro recall, mean over %d splits", N_SPLITS),    "fig_macro_recall.png")
+metric_fig("macro_precision", "Test macro precision", sprintf("Test macro precision, mean over %d splits", N_SPLITS), "fig_macro_precision.png")
+
+# F1 of each class, both versions
+png(file.path(PB_DIR, "fig_per_class_f1.png"), width = 2000, height = 1250, res = 150)
+layout(rbind(matrix(1:6, 2, byrow = TRUE), 7), heights = c(4, 4, 1))
+big_text()
+for (k in CLASSES) {
+  v  <- paste0("f1_", k, "_mean")
+  yp <- sp_p[sp_p$alpha > 0, v]; ya <- sp_a[sp_a$alpha > 0, v]; y0 <- sp_p[sp_p$alpha == 0, v]
+  par(mar = c(4.5, 5, 3, 1))
+  plot(a_pos, yp, type = "n", log = "x", ylim = range(c(yp, ya, y0)) + c(-0.02, 0.02), xaxt = "n", las = 1,
+       xlab = expression(alpha), ylab = "Test F1", main = k)
+  x_axis()
+  abline(h = y0, col = "grey70", lty = 1, lwd = 5)
+  lines(a_pos, yp, type = "o", pch = 19, col = COL_P, lwd = 2)
+  lines(a_pos, ya, type = "o", pch = 17, col = COL_A, lwd = 2)
+}
+par(mar = c(0, 0, 0, 0)); plot.new()
+legend("center", bty = "n", ncol = 3, cex = 1.2, text.width = c(0.27, 0.36, 0.17),
+       legend = c(LAB_P, LAB_A, "No AI, alpha = 0"), col = c(COL_P, COL_A, "grey70"),
+       lty = 1, lwd = c(2, 2, 5), pch = c(19, 17, NA))
 invisible(dev.off())
 
-png(file.path(OUT_DIR, "fig_metrics_vs_alpha.png"), width = 2100, height = 700, res = 150)
-par(mfrow = c(1, 3))
-band_plot("macro_recall", "Macro recall", "Macro recall", legend_pos = "topleft")
-band_plot("macro_precision", "Macro precision", "Macro precision", legend_pos = "topleft")
-band_plot("accuracy", "Accuracy", "Accuracy (unbalanced classes)", legend_pos = "bottomleft")
+# macro F1 of every split, one panel per version
+png(file.path(PB_DIR, "fig_per_split.png"), width = 2000, height = 850, res = 150)
+par(mfrow = c(1, 2)); big_text(); par(mar = c(5, 5.5, 3.5, 1))
+yl <- range(res$macro_f1)
+for (p in PRIORS) {
+  plot(NA, xlim = range(a_pos), ylim = yl, log = "x", xaxt = "n", las = 1,
+       xlab = expression(alpha), ylab = "Test macro F1",
+       main = if (p == "probs") "f_AI = LLM probabilities" else "f_AI = LLM most likely class")
+  x_axis()
+  for (s in seq_len(N_SPLITS)) {
+    d <- res[res$prior == p & res$split == s & res$alpha > 0, ]
+    lines(d$alpha, d$macro_f1, col = adjustcolor("grey30", 0.5))
+  }
+  sp <- summ[summ$prior == p & summ$alpha > 0, ]
+  lines(sp$alpha, sp$macro_f1_mean, lwd = 3, col = if (p == "probs") COL_P else COL_A)
+  legend("topleft", bty = "n", cex = 1.1, legend = c("One split", "Mean over splits"),
+         lty = 1, lwd = c(1, 3), col = c("grey30", if (p == "probs") COL_P else COL_A))
+}
 invisible(dev.off())
 
-png(file.path(OUT_DIR, "fig_per_split.png"), width = 1300, height = 900, res = 150)
-plot(NA, xlim = range(xpos(ALPHAS)), ylim = range(res$macro_f1), xaxt = "n",
-     xlab = expression(alpha), ylab = "Test macro F1", main = "Macro F1 against alpha, one line per split")
-xaxis()
-for (s in seq_len(N_SPLITS)) { d <- res[res$split == s, ]; lines(xpos(d$alpha), d$macro_f1, col = adjustcolor("grey30", 0.5)) }
-lines(xpos(summ$alpha), summ$macro_f1_mean, lwd = 3, col = "steelblue")
-points(xpos(best$best_alpha), best$best_macro_f1, pch = 19, col = "darkred")
-legend("bottomleft", bty = "n", cex = 0.8, legend = c("One split", "Mean", "Best alpha of a split"),
-       lty = c(1, 1, NA), lwd = c(1, 3, NA), pch = c(NA, NA, 19), col = c("grey30", "steelblue", "darkred"))
-invisible(dev.off())
-
-png(file.path(OUT_DIR, "fig_per_class_f1.png"), width = 1300, height = 900, res = 150)
-cls_col <- c(ACK = "#1b9e77", BCC = "#d95f02", SCC = "#7570b3", MEL = "#e7298a", NEV = "#66a61e", SEK = "#a6761d")
-plot(NA, xlim = range(xpos(ALPHAS)), ylim = c(0, 1), xaxt = "n", xlab = expression(alpha),
-     ylab = "Test F1 (mean over splits)", main = "F1 per class against alpha")
-xaxis()
-for (k in CLASSES) lines(xpos(summ$alpha), summ[[paste0("f1_", k, "_mean")]], type = "b", pch = 19, col = cls_col[k])
-legend("topleft", bty = "n", legend = CLASSES, col = cls_col, lty = 1, pch = 19, ncol = 3, cex = 0.8)
-invisible(dev.off())
-
-cat("\nSaved tables and figures in", OUT_DIR, "\n")
+cat(sprintf("\nBest mean macro F1: probabilities %.3f at alpha = %s, most likely class %.3f at alpha = %s, alpha = 0 %.3f\n",
+            sp_p$macro_f1_mean[bp], sp_p$alpha[bp], sp_a$macro_f1_mean[ba], sp_a$alpha[ba],
+            sp_p$macro_f1_mean[sp_p$alpha == 0]))
+cat("Saved tables and figures in", PB_DIR, "\n")

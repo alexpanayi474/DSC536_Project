@@ -65,6 +65,7 @@ FOCUS    <- c("age", "fitspatrick", "diameter_1", "skin_cancer_history", "cancer
               "hurt_True", "itch_False", "elevation_False", "region_NOSE", "region_BACK")
 
 summ  <- read.csv(file.path(PB_DIR, "results_summary.csv"))
+summ  <- summ[summ$prior == "probs", ]          # f_AI from the full LLM probabilities
 SPLIT <- as.integer(Sys.getenv("INF_SPLIT", "1"))
 ALPHA <- as.numeric(Sys.getenv("INF_ALPHA", summ$alpha[which.max(summ$macro_f1_mean)]))
 if (ALPHA == 0) stop("Choose alpha > 0: alpha = 0 is the comparison posterior.")
