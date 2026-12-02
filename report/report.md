@@ -107,7 +107,7 @@ and $\theta(F)$ is the population least-squares coefficient vector. With
 the empirical distribution, (2.3) is ordinary least squares.
 
 |   | Classification (Section 4) | Regression (Section 5) |
-|:-----------------------|:-----------------------|:-----------------------|
+|:---|:---|:---|
 | Outcome $Y$ | one of 6 diagnoses | critical-thinking score (0 to 100) or CGPA (0 to 4) |
 | Loss $\ell(\theta; y, x)$ | $-\log \pi_y(x;\theta)$, cross entropy | $(y - x^\top\theta)^2$, squared error |
 | $\theta(F)$ | best multinomial logistic classifier under $F$ | best linear predictor under $F$ |
@@ -392,7 +392,7 @@ splits (standard deviation of the macro F1), and paired comparison with
 $\alpha = 0$.
 
 | $\alpha$ | Macro F1 | Accuracy | Log loss | Macro F1 minus $\alpha = 0$ | Splits better than $\alpha = 0$ |
-|:-----------|-----------:|-----------:|-----------:|-----------:|-----------:|
+|:---|---:|---:|---:|---:|---:|
 | 0 | 0.342 (0.039) | 0.557 | 3.205 |  |  |
 | 1 | 0.343 (0.049) | 0.560 | 2.137 | +0.000 | 6 of 10 |
 | 10 | 0.377 (0.051) | 0.572 | 1.351 | +0.034 | 8 of 10 |
@@ -443,7 +443,7 @@ run by `04_posterior_bootstrap.R`).
 probabilities win.
 
 | $\alpha$ | Macro F1, probabilities | Macro F1, most likely class | Splits better (F1) | Log loss, probabilities | Log loss, most likely class | Splits better (log loss) |
-|:----------|----------:|----------:|----------:|----------:|----------:|----------:|
+|:---|---:|---:|---:|---:|---:|---:|
 | 10 | 0.377 | 0.389 | 4 of 10 | 1.351 | 1.632 | 10 of 10 |
 | 100 | 0.409 | 0.403 | 6 of 10 | 1.166 | 1.650 | 10 of 10 |
 | 178 | 0.418 | 0.396 | 7 of 10 | 1.177 | 1.760 | 10 of 10 |
@@ -477,7 +477,7 @@ features are standardised.
 credible intervals.
 
 | Feature and contrast | Posterior, $\alpha = 178$ | Odds ratio | Posterior, $\alpha = 0$ | Prior: mean (sd) |
-|:--------------|--------------:|--------------:|--------------:|--------------:|
+|:---|---:|---:|---:|---:|
 | age, NEV vs BCC | $-1.35$ ($-2.18$, $-0.61$) | 0.26 | $-3.32$ ($-3.82$, $-2.68$) | $-1.33$ (0.60) |
 | not raised, ACK vs BCC | 2.25 (1.09, 3.62) | 9.49 | 6.39 (5.02, 7.80) | 2.82 (0.95) |
 | did not grow, ACK vs BCC | 1.96 (0.38, 3.50) | 7.12 | 9.70 (6.90, 11.60) | 0.63 (1.04) |
@@ -551,7 +551,7 @@ coefficient of AI hours in our regression, fitted once to the LLM
 predictions and once to the true outcomes of the same students.
 
 | Outcome |   | Mean | Correlation with truth | MSE | Coefficient of AI hours |
-|:-----------|:-----------|-----------:|-----------:|-----------:|-----------:|
+|:---|:---|---:|---:|---:|---:|
 | Critical thinking | LLM | 62.4 | 0.09 | 158 | $-0.49$ |
 |  | truth | 61.8 |  | 138 (variance) | $-0.34$ |
 | CGPA | LLM | 2.88 | 0.05 | 0.21 | $-0.0088$ |
@@ -601,7 +601,7 @@ calibration, the mean chosen $\alpha$; sign: share of splits with the
 correct sign).
 
 | Outcome | $n$ | Setting | $\alpha$ | Bias | RMSE | Coverage | Width | Sign |
-|:-------|-------:|:-------|-------:|-------:|-------:|-------:|-------:|-------:|
+|:---|---:|:---|---:|---:|---:|---:|---:|---:|
 | Critical thinking | 100 | real data only | 0 | 0.040 | 0.337 | 0.76 | 0.79 | 0.80 |
 |  |  | 1:1 pooling | 600 | $-0.146$ | 0.161 | 0.90 | 0.46 | 1.00 |
 |  |  | calibration | 489 | $-0.055$ | 0.240 | 0.80 | 0.60 | 0.93 |
@@ -772,13 +772,6 @@ All seeds are fixed. The LLM answers are stored and should be kept,
 because repeating the API calls costs money and may give different
 answers. The full classification write-up, with all tables, is in
 `classification/06_report.md`.
-
-# Use of AI tools
-
-**[Agree the wording with the group.]** AI tools were used to help
-understand the paper and to write and debug parts of the R code and of
-this report. All analysis choices, results and interpretations were
-checked by the authors.
 
 # References
 
