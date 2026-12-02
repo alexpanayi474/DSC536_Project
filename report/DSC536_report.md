@@ -69,13 +69,13 @@ We cannot write the posterior of $\theta$ in closed form, but we can sample from
 
 ## 2.9 What changes for the regression application
 
-The regression part (Sections 10 to 14) uses the same method with a different loss and a different form of the AI base measure, which is sampled with the paper's Algorithm 1. As in the paper's additional experiments (Sec. 5.4, Figure 4), we report the results over a grid of $\alpha$, and we choose $\alpha$ by coverage calibration.
+The regression part (Sections 10 to 14) uses the same method with a different loss and a different form of the AI base measure, sampled with the paper's Algorithm 1. As in the paper's additional experiments (Sec. 5.4, Figure 4), we report the results over a grid of $\alpha$, and we choose $\alpha$ by coverage calibration.
 
 **Outcome and loss.** The outcome $Y$ is continuous: a critical-thinking score from 0 to 100, or a CGPA from 0 to 4. With the squared error loss in (2.1), $$\ell(\theta; y, x) = (y - x^\top\theta)^2, \qquad \theta(F) = \arg\min_{\theta} \int (y - x^\top\theta)^2\, dF(y, x), \tag{2.10}$$ $\theta(F)$ is the population least-squares coefficient vector, the best linear approximation of $Y$ given $X$, so the linear model does not need to be true. We report the slope of weekly AI hours in two models: AI hours alone (Model 1), and AI hours together with the student's background and study habits (Model 2, Section 12). The fit (2.8) becomes a weighted least-squares fit, which has a closed form.
 
 **The AI base measure.** The feature part is as in Section 2.5: uniform over the $N$ unlabelled ("AI") students. For the label part, the LLM gives a probability for each of a set of value ranges (bins): 10 bins of width 10 for the score and 8 bins of width 0.5 for CGPA. Then $f_{AI}^Y(\cdot \mid x_j^*)$ draws a bin with these probabilities and a value uniformly inside it. A histogram keeps the AI's predictive distribution rather than a best guess (paper, Sec. 3.2.1 and 5.2), respects the bounds of both outcomes and allows any shape, unlike a mean and a standard deviation.
 
-**Computation.** This $F_{AI}$ is continuous, so the exact discrete form (2.5) and (2.7) with $N \times K$ points is not available. We therefore use the paper's Algorithm 1, which samples imaginary data from $F_{AI}$, as in the paper's galaxy example (Section 2.5), with $m = N$ imaginary rows. For each of $B = 200$ draws we resample $N$ feature vectors from the AI students, draw a fresh imaginary outcome for each of them from the LLM distribution, draw $$(w, w^*) \sim \mathrm{Dir}\big(\underbrace{1, \dots, 1}_{n},\ \alpha/N, \dots, \alpha/N\big), \tag{2.11}$$ and fit weighted least squares on the $n$ real and $N$ imaginary rows. The AI rows carry total parameter $\alpha$, so their share of the weight is again $\mathrm{Beta}(\alpha, n)$ (Section 2.6), and treating every AI row like a real row ("1:1 pooling") corresponds to $\alpha = N$. Drawing values inside the bins adds noise, but because least squares is linear in the outcome it widens the intervals without shifting the slope (our reasoning). We report the posterior mean and the 90% credible interval (5% and 95% quantiles), as in the paper.
+**Computation.** $F_{AI}$ puts mass $p_{jk}/N$ on each pair (features of AI student $j$, bin $k$), so, as in the classification (2.5), it has $N \times K$ atoms; only the outcome inside a bin is not a single value. We use the paper's Algorithm 1 on these atoms. For each of $B = 200$ draws, every atom gets a value drawn uniformly inside its bin, we draw $$(w, w^*) \sim \mathrm{Dir}\big(\underbrace{1, \dots, 1}_{n},\ \alpha p_{11}/N, \dots, \alpha p_{NK}/N\big), \tag{2.11}$$ and we fit weighted least squares on the $n$ real students and the $N \times K$ atoms. This is Algorithm 1 with the truncation $m$ taken to infinity at the level of the bins, as the paper recommends ("the larger $m$ is, the better", Sec. 4.1). A first version resampled only $m = N$ AI students in every draw. That counts the noise of the AI rows twice: the AI part of the variance grows by a factor of about $1 + \alpha/m$, which doubles it at $\alpha = N$, so the intervals at $\alpha = N$ were about 40% too wide (and about 60% at $\alpha = 1000$). The atoms carry total parameter $\alpha$, so their share of the weight is again $\mathrm{Beta}(\alpha, n)$ (Section 2.6). Each AI student's total weight has parameter $\alpha/N$, so at $\alpha = N$ every AI student counts like a real one ("1:1 pooling"). Drawing values inside the bins adds a little noise, but because least squares is linear in the outcome it does not shift the slope (our reasoning). We report the posterior mean and the 90% credible interval (5% and 95% quantiles), as in the paper.
 
 **What Theorem 1 implies.** With $\alpha = \gamma n$, the posterior is approximately normal, centred at the minimiser of $\frac{1}{n}\sum_i \ell(\theta; Y_i, X_i) + \frac{\gamma}{N}\sum_j \ell(\theta; Y^*_j, X^*_j)$, with a sandwich covariance (paper, Theorem 1). For least squares, when the real and AI students come from the same population, this centre is approximately the weighted average $$\theta_\gamma \approx \frac{n\,\theta_0 + \alpha\,\theta_{AI}}{n + \alpha}, \tag{2.12}$$ where $\theta_{AI}$ is the slope implied by the LLM's predictions (our reasoning). The bias is therefore about $\frac{\alpha}{n + \alpha}(\theta_{AI} - \theta_0)$: it grows with $\alpha$, and the method controls the weight of the bias but does not remove it.
 
@@ -284,17 +284,17 @@ The LLM cannot predict individual students: the correlations are close to zero a
 | outcome | n | setting | $\alpha$ | bias | RMSE | coverage | width | correct sign |
 |-----------------------------------------|--------|----------------------------------|----------------------------|-------------------|-----------------|--------------------|-----------------|----------------|
 | critical thinking | 300 | real data only | 0 | 0.017 | 0.147 | 0.88 | 0.45 | 0.99 |
-|  |  | 1:1 pooling | 600 | −0.074 | 0.107 | 0.98 | 0.50 | 1.00 |
-|  |  | calibration | about 737 | −0.055 | 0.127 | 0.97 | 0.50 | 0.99 |
-| critical thinking | 100 | real data only | 0 | 0.063 | 0.299 | 0.81 | 0.78 | 0.79 |
-|  |  | 1:1 pooling | 600 | −0.098 | 0.118 | 1.00 | 0.63 | 1.00 |
-|  |  | calibration | about 527 | −0.008 | 0.214 | 0.93 | 0.70 | 0.92 |
-| CGPA | 300 | real data only | 0 | −0.0003 | 0.0050 | 0.87 | 0.0156 | 0.99 |
-|  |  | 1:1 pooling | 600 | −0.0096 | 0.0100 | 0.57 | 0.0206 | 0.17 |
-|  |  | calibration | about 179 | −0.0040 | 0.0071 | 0.82 | 0.0189 | 0.78 |
-| CGPA | 100 | real data only | 0 | 0.0010 | 0.0087 | 0.83 | 0.0270 | 0.86 |
-|  |  | 1:1 pooling | 600 | −0.0121 | 0.0123 | 0.62 | 0.0260 | 0.00 |
-|  |  | calibration | about 300 | −0.0061 | 0.0102 | 0.78 | 0.0295 | 0.53 |
+|  |  | 1:1 pooling | 600 | −0.075 | 0.107 | 0.93 | 0.38 | 1.00 |
+|  |  | calibration | about 737 | −0.056 | 0.127 | 0.84 | 0.36 | 1.00 |
+| critical thinking | 100 | real data only | 0 | 0.061 | 0.293 | 0.81 | 0.79 | 0.80 |
+|  |  | 1:1 pooling | 600 | −0.097 | 0.118 | 0.98 | 0.45 | 1.00 |
+|  |  | calibration | about 532 | −0.013 | 0.210 | 0.92 | 0.56 | 0.92 |
+| CGPA | 300 | real data only | 0 | −0.0002 | 0.0050 | 0.88 | 0.0157 | 0.99 |
+|  |  | 1:1 pooling | 600 | −0.0097 | 0.0100 | 0.22 | 0.0152 | 0.16 |
+|  |  | calibration | about 179 | −0.0040 | 0.0070 | 0.73 | 0.0170 | 0.76 |
+| CGPA | 100 | real data only | 0 | 0.0009 | 0.0086 | 0.87 | 0.0272 | 0.85 |
+|  |  | 1:1 pooling | 600 | −0.0122 | 0.0123 | 0.08 | 0.0187 | 0.00 |
+|  |  | calibration | about 300 | −0.0059 | 0.0099 | 0.68 | 0.0262 | 0.54 |
 
 ![Figure 2. The three settings on one example split (the saved split: 300 or 100 labelled students and the 900 AI students): posterior mean and 90% interval of the AI-hours slope. On this split 1:1 pooling uses all 900 AI students ($\alpha = N = 900$). Dashed line: truth; grey line: zero. On the right: coverage and RMSE over the 100 random splits (Table 7), where $N = 600$.](../regression/output_final/method_comparison.png){width=100%}
 
@@ -302,10 +302,10 @@ The LLM cannot predict individual students: the correlations are close to zero a
 
 The main findings are the following.
 
-1.  **When the LLM's belief points the right way, the AI prior helps, most of all with few labels.** For critical thinking with 100 labelled students, 1:1 pooling reduces the RMSE by 61% (0.299 to 0.118), gives the correct sign in every split (79% with the real data only), and narrows the interval (0.78 to 0.63) while it still covers the truth. With 300 labelled students the gain is smaller (0.147 to 0.107), as expected when the real data are already informative. The RMSE falls steadily as $\alpha$ grows up to about 300 (Figure 3).
-2.  **When the LLM's belief points the wrong way, a large AI weight fails.** For CGPA with 100 labelled students, 1:1 pooling gives the wrong sign in every split (the real data alone give the correct sign in 86%), and the coverage drops to 0.62, and to 0.42 at $\alpha = 1000$. The bias is the one predicted by (2.12): with $n = 100$ and $\alpha = 600$ the LLM's slope gets about 600/700 of the weight, which gives a bias of about $0.86 \times (-0.006 - 0.008) \approx -0.012$, and we observe $-0.0121$ (for critical thinking, $-0.10$ predicted and $-0.098$ observed). A small weight ($\alpha \le 30$) does no harm.
-3.  **The weight of the AI is a trade-off** (Figure 3). As $\alpha$ grows the estimate becomes more stable but moves towards the LLM's slope. For critical thinking with 100 labelled students the interval also becomes narrower (0.78 to 0.63 at $\alpha = N$); with 300 it does not (0.45 to 0.50), because the AI students carry the LLM's own uncertainty, which the posterior bootstrap keeps in the interval.
-4.  **Calibration captures the benefit but not the risk.** For critical thinking with 100 labelled students it chooses $\alpha \approx 527$ on average, with RMSE 0.214 instead of 0.299 and coverage 0.93. For CGPA it chooses $\alpha \approx 300$ and lets the LLM's bias through: coverage 0.78 and the correct sign in only 53% of the splits. With 100 labelled students the bias of the AI (about 0.012) is about as large as the uncertainty of the labelled data (RMSE 0.0087), so the bootstrap check cannot see it.
+1.  **When the LLM's belief points the right way, the AI prior helps, most of all with few labels.** For critical thinking with 100 labelled students, 1:1 pooling reduces the RMSE by 60% (0.293 to 0.118), gives the correct sign in every split (80% with the real data only), and narrows the interval (0.79 to 0.45) while it still covers the truth in 98% of the splits. With 300 labelled students the gain is smaller (0.147 to 0.107), as expected when the real data are already informative. The RMSE falls steadily as $\alpha$ grows up to about 300 (Figure 3).
+2.  **When the LLM's belief points the wrong way, a large AI weight fails.** For CGPA with 100 labelled students, 1:1 pooling gives the wrong sign in every split (the real data alone give the correct sign in 85%). Because the interval is also narrow, it covers the truth in only 8% of the splits, and never at $\alpha = 1000$: a precise but wrong answer. The bias is the one predicted by (2.12): with $n = 100$ and $\alpha = 600$ the LLM's slope gets about 600/700 of the weight, which gives a bias of about $0.86 \times (-0.006 - 0.008) \approx -0.012$, and we observe $-0.0122$ (for critical thinking, $-0.10$ predicted and $-0.097$ observed). A small weight ($\alpha \le 30$) does no harm.
+3.  **The weight of the AI is a trade-off** (Figure 3). As $\alpha$ grows the estimate becomes more stable but moves towards the LLM's slope, and the interval becomes narrower. For critical thinking it shrinks from 0.79 to 0.45 at $\alpha = N$ with 100 labelled students, and from 0.45 to 0.38 with 300. The narrower interval is what makes a wrong belief dangerous: for CGPA it shrinks around the LLM's slope (0.027 to 0.019 with 100 labelled students) and stops covering the truth.
+4.  **Calibration captures the benefit but not the risk.** For critical thinking with 100 labelled students it chooses $\alpha \approx 532$ on average, with RMSE 0.210 instead of 0.293 and coverage 0.92. For CGPA it chooses $\alpha \approx 300$ and lets the LLM's bias through: coverage 0.68 and the correct sign in only 54% of the splits. With 100 labelled students the bias of the AI (about 0.012) is about as large as the uncertainty of the labelled data (RMSE 0.0086), so the bootstrap check cannot see it. With 300 labelled students calibration is too generous even for critical thinking: it chooses $\alpha \approx 737$, and the bias of $-0.056$ lowers the coverage to 0.84.
 
 **Model 2: adjusting for the student's background.** Table 8 compares the two models with 100 labelled students, row by row. The full results of Model 2, also with 300 labelled students, are in Table B1 and Figures B2 and B3 in the appendix.
 
@@ -313,52 +313,52 @@ The main findings are the following.
 
 | outcome | setting | model | bias | RMSE | coverage | width | correct sign |
 |------------------------------------------|------------------------------------|---------------|---------------------|--------------------|----------------------|--------------------|------------------------|
-| critical thinking | real data only | 1 | 0.063 | 0.299 | 0.81 | 0.78 | 0.79 |
-|  |  | 2 | 0.044 | 0.340 | 0.75 | 0.80 | 0.80 |
-|  | 1:1 pooling | 1 | −0.098 | 0.118 | 1.00 | 0.63 | 1.00 |
-|  |  | 2 | −0.145 | 0.160 | 0.99 | 0.65 | 1.00 |
-|  | calibration | 1 | −0.008 | 0.214 | 0.93 | 0.70 | 0.92 |
-|  |  | 2 | −0.049 | 0.246 | 0.92 | 0.74 | 0.92 |
-| CGPA | real data only | 1 | 0.0010 | 0.0087 | 0.83 | 0.0270 | 0.86 |
-|  |  | 2 | 0.0009 | 0.0103 | 0.78 | 0.0264 | 0.82 |
-|  | 1:1 pooling | 1 | −0.0121 | 0.0123 | 0.62 | 0.0260 | 0.00 |
-|  |  | 2 | −0.0137 | 0.0139 | 0.46 | 0.0271 | 0.00 |
-|  | calibration | 1 | −0.0061 | 0.0102 | 0.78 | 0.0295 | 0.53 |
-|  |  | 2 | −0.0068 | 0.0110 | 0.76 | 0.0312 | 0.42 |
+| critical thinking | real data only | 1 | 0.061 | 0.293 | 0.81 | 0.79 | 0.80 |
+|  |  | 2 | 0.040 | 0.337 | 0.76 | 0.79 | 0.80 |
+|  | 1:1 pooling | 1 | −0.097 | 0.118 | 0.98 | 0.45 | 1.00 |
+|  |  | 2 | −0.146 | 0.161 | 0.90 | 0.46 | 1.00 |
+|  | calibration | 1 | −0.013 | 0.210 | 0.92 | 0.56 | 0.92 |
+|  |  | 2 | −0.055 | 0.240 | 0.80 | 0.60 | 0.93 |
+| CGPA | real data only | 1 | 0.0009 | 0.0086 | 0.87 | 0.0272 | 0.85 |
+|  |  | 2 | 0.0006 | 0.0102 | 0.80 | 0.0264 | 0.82 |
+|  | 1:1 pooling | 1 | −0.0122 | 0.0123 | 0.08 | 0.0187 | 0.00 |
+|  |  | 2 | −0.0139 | 0.0141 | 0.02 | 0.0191 | 0.00 |
+|  | calibration | 1 | −0.0059 | 0.0099 | 0.68 | 0.0262 | 0.54 |
+|  |  | 2 | −0.0066 | 0.0110 | 0.71 | 0.0279 | 0.42 |
 
 5.  **The adjusted association is almost the same, and so is the LLM's belief about it.** On all 1200 students, adjusting for background changes the slope only a little ($-0.30$ to $-0.32$ for critical thinking, 0.0079 to 0.0076 for CGPA, Section 10), so in these data the background variables do not explain the association with AI hours. The LLM's adjusted beliefs keep the same directions as in Model 1 but are further from the truth (Table 6): $-0.49$ against $-0.34$ for critical thinking, and $-0.009$ against $+0.007$ for CGPA.
-6.  **Adjusting costs precision when labels are few.** With 28 coefficients and 100 labelled students, the estimate from the real data alone is noisier than in Model 1 (RMSE 0.340 against 0.299 for critical thinking, 0.0103 against 0.0087 for CGPA), and its 90% intervals are too narrow (coverage 0.75 and 0.78, against 0.81 and 0.83). With so few students per coefficient, the posterior bootstrap underestimates the uncertainty. With 300 labelled students the coverage is 0.88 and 0.82 (Table B1).
-7.  **The AI prior behaves as in Model 1, but the bias is larger.** Because the LLM's adjusted belief is further off, 1:1 pooling has a larger bias ($-0.145$ against $-0.098$ for critical thinking, $-0.0137$ against $-0.0121$ for CGPA), again close to (2.12): 600/700 of the LLM's error gives $-0.131$ and $-0.0139$. For critical thinking the AI prior still helps a lot. 1:1 pooling lowers the RMSE by 53% (0.340 to 0.160), gives the correct sign in every split and covers the truth in 99% of them. But the error is now lowest at $\alpha \approx 300$ (0.154) and rises again for larger weights (0.164 at $\alpha = 1000$, Figure B3), while in Model 1 it kept falling. For CGPA the failure is worse: 1:1 pooling gives the wrong sign in every split and covers the truth in only 46% of them (62% in Model 1), and 24% at $\alpha = 1000$. Calibration behaves as before: it captures part of the gain for critical thinking (RMSE 0.246, coverage 0.92) and lets the CGPA bias through (coverage 0.76, correct sign in 42% of the splits).
-8.  **A small weight helps in both models, even when the LLM is wrong.** With $\alpha = 30$ the RMSE of Model 2 falls from 0.340 to 0.232 for critical thinking and from 0.0103 to 0.0080 for CGPA, and the slightly wider intervals bring the coverage to 0.93 and 0.95. The price for CGPA is that the sign is correct in 74% of the splits instead of 82%. In Model 1, $\alpha = 30$ has the same effect (Figure 3).
+6.  **Adjusting costs precision when labels are few.** With 28 coefficients and 100 labelled students, the estimate from the real data alone is noisier than in Model 1 (RMSE 0.337 against 0.293 for critical thinking, 0.0102 against 0.0086 for CGPA), and its 90% intervals are too narrow (coverage 0.76 and 0.80, against 0.81 and 0.87). With so few students per coefficient, the posterior bootstrap underestimates the uncertainty. With 300 labelled students the coverage is 0.88 and 0.85 (Table B1).
+7.  **The AI prior behaves as in Model 1, but the bias is larger.** Because the LLM's adjusted belief is further off, 1:1 pooling has a larger bias ($-0.146$ against $-0.097$ for critical thinking, $-0.0139$ against $-0.0122$ for CGPA), again close to (2.12): 600/700 of the LLM's error gives $-0.131$ and $-0.0139$. For critical thinking the AI prior still helps a lot: 1:1 pooling lowers the RMSE by 52% (0.337 to 0.161) and gives the correct sign in every split, but the larger bias already shows in the coverage (0.90, against 0.98 in Model 1). The error is now lowest at $\alpha \approx 300$ (0.151) and rises again for larger weights (0.165 at $\alpha = 1000$, Figure B3), while in Model 1 it kept falling. For CGPA the failure is worse: 1:1 pooling gives the wrong sign in every split and covers the truth in only 2% of them (8% in Model 1). Calibration again captures part of the gain for critical thinking (RMSE 0.240), but its coverage falls to 0.80, and it lets the CGPA bias through (coverage 0.71, correct sign in 42% of the splits).
+8.  **A small weight helps in both models, even when the LLM is wrong.** With $\alpha = 30$ the RMSE of Model 2 falls from 0.337 to 0.234 for critical thinking and from 0.0102 to 0.0079 for CGPA, and the slightly wider intervals bring the coverage to 0.94 for both. The price for CGPA is that the sign is correct in 73% of the splits instead of 82%. In Model 1, $\alpha = 30$ has the same effect (Figure 3).
 
 In short, adjusting for other variables does not protect against a wrong belief of the LLM. In both models, whether the AI prior helps depends on how far the LLM's belief about the association is from the truth, compared with the noise in the labelled data.
 
 # 14. Discussion and conclusion of the regression
 
-**Advantages.** The method is simple (a weighted least-squares fit repeated $B$ times), needs no correct parametric model and has one interpretable tuning parameter, the number of real students the AI is worth. With a good LLM belief it reduced the error of the estimated effect by 61% when only 100 labelled students were available, and by 53% for the effect adjusted for background (Model 2).
+**Advantages.** The method is simple (a weighted least-squares fit repeated $B$ times), needs no correct parametric model and has one interpretable tuning parameter, the number of real students the AI is worth. With a good LLM belief it reduced the error of the estimated effect by 60% when only 100 labelled students were available, and by 52% for the effect adjusted for background (Model 2).
 
 **What the AI prior contributes.** The LLM could not predict individual students, yet it improved the inference on critical thinking. For a regression coefficient, what matters is whether the relationship implied by the LLM's predictions is close to the true one: the AI prior borrows the LLM's *belief about the relationship*, not its accuracy for individual students. It gains a lot when this belief is right (critical thinking) and fails when it is wrong (CGPA), and $\alpha$ only controls how much of this risk is taken. In the paper's words (Sec. 5.3), the method "embraces bias rather than avoiding it". A plausible reason why the LLM got the direction right for critical thinking is that the synthetic data were generated under the same common belief that heavy AI use harms critical thinking. On synthetic data an LLM can only contribute such general beliefs, not real knowledge about the students.
 
 **Limitations and failure modes.**
 
 -   *Bias is not corrected, only weighted.* When the AI's belief is wrong (CGPA), a large $\alpha$ moves the posterior towards the wrong answer, up to reversing the sign of the effect (Theorem 1).
--   *Adjusting does not protect against a wrong belief.* Adding the student's background (Model 2) did not remove the LLM's error; its adjusted belief was even further from the truth, so the bias was larger. With 28 coefficients and 100 labelled students, the intervals from the real data alone were also too narrow (coverage 0.75).
+-   *Adjusting does not protect against a wrong belief.* Adding the student's background (Model 2) did not remove the LLM's error; its adjusted belief was even further from the truth, so the bias was larger. With 28 coefficients and 100 labelled students, the intervals from the real data alone were also too narrow (coverage 0.76).
 -   *Choosing* $\alpha$ *is hard with few labels.* Calibration captured the benefit when the LLM was right but let its bias through when it was wrong, because with 100 labelled students the bias is about as large as the uncertainty of the labelled data. Results should therefore be reported over a range of $\alpha$, as in Figure 3.
 -   *Dependence on the elicitation.* The prior depends on the prompt and the model; we used one prompt and one model. A first implementation also contained errors that would have invalidated the results (the random seed was set after the split, and answers were matched by their position rather than by student ID).
 -   *Approximate predictive distribution.* We approximated the LLM's distribution with probabilities over value ranges instead of prompting it repeatedly for single values. Repeated prompting, or asking for quantiles, would be natural improvements, and we did not test how sensitive the LLM's beliefs are to the format of the question.
--   *The truth is estimated.* Our truth is the least-squares slope on the students who are not labelled, while the paper takes the whole dataset as the truth (Sec. 5.2 and 5.3). Our truth has its own sampling noise. This matters little with 100 labelled students, but it makes the results with 300 look worse. With the slope on all 1200 students as the truth, the real data alone with 300 labelled students cover it in 94% (critical thinking) and 97% (CGPA) of the splits instead of 88% and 87% (Model 1). That truth contains the labelled students, so it errs in the other direction. The conclusions, which rest on 100 labelled students, are the same with either truth: for example, 1:1 pooling still lowers the critical-thinking RMSE by 60% and gives the wrong CGPA sign in every split.
+-   *The truth is estimated.* Our truth is the least-squares slope on the students who are not labelled, while the paper takes the whole dataset as the truth (Sec. 5.2 and 5.3). Our truth has its own sampling noise. This matters little with 100 labelled students, but it makes the results with 300 look worse. With the slope on all 1200 students as the truth, the real data alone with 300 labelled students cover it in 94% (critical thinking) and 95% (CGPA) of the splits instead of 88% for both (Model 1). That truth contains the labelled students, so it errs in the other direction. The conclusions, which rest on 100 labelled students, are the same with either truth: for example, 1:1 pooling still lowers the critical-thinking RMSE by 59% and gives the wrong CGPA sign in every split.
 -   *Synthetic data.* The estimated effects describe the simulated data, not real students.
 
 **Practical recommendations.** Never treat AI labels as real data without checking them; compare the relationship implied by the AI's predictions with the labelled data, in the model that will be reported, before trusting it; report results for a range of $\alpha$, not only for one selected value; and be cautious with calibration when the labelled sample is small.
 
-**Conclusion.** The AI prior of O'Hagan & Ročková carries over to a continuous outcome, and Theorem 1 explains its behaviour: for least squares, the posterior is centred near a weighted average of the slope in the labelled data and the slope implied by the LLM (2.12). With 100 labelled students and 1:1 pooling, an LLM whose belief about the relationship was right cut the error of the estimated effect by 61%, and one whose belief was wrong gave the wrong sign in every split. Adjusting for the student's background (Model 2) changed neither conclusion. The weight given to the AI therefore decides the result, and with few labels the paper's calibration could not reliably tell a right belief from a wrong one.
+**Conclusion.** The AI prior of O'Hagan & Ročková carries over to a continuous outcome, and Theorem 1 explains its behaviour: for least squares, the posterior is centred near a weighted average of the slope in the labelled data and the slope implied by the LLM (2.12). With 100 labelled students and 1:1 pooling, an LLM whose belief about the relationship was right cut the error of the estimated effect by 60%, and one whose belief was wrong gave the wrong sign in every split, with intervals that covered the truth in only 8% of the splits. Adjusting for the student's background (Model 2) changed neither conclusion. The weight given to the AI therefore decides the result, and with few labels the paper's calibration could not reliably tell a right belief from a wrong one.
 
 # 15. Comparing the two applications
 
 The two applications use the same framework on two different problems, and together they show when the AI prior helps.
 
 -   **What the LLM knew.** In the classification the LLM had some skill for individual patients: the average probability it gave to the true class was 0.29, against 0.167 for a uniform guess (Section 5). In the regression it had almost none (correlation 0.09 with the true critical-thinking score, Table 6), so only its belief about the population-level relationship mattered, and this belief was right for one outcome and wrong for the other.
--   **How the LLM entered the model.** The classification uses the whole probability vector of each patient as $N \times K$ weighted rows, an exact form of the base measure (2.5). The regression samples imaginary outcomes from binned distributions (Section 2.9), a Monte Carlo version of the same construction. In the classification, keeping the whole vector instead of the most likely class lowered the log loss in every split for every $\alpha$ from 1.78 on (minimum 1.17 against 1.54); for the same reason the regression keeps the whole binned distribution of the LLM instead of one predicted value.
+-   **How the LLM entered the model.** The classification uses the whole probability vector of each patient as $N \times K$ weighted rows, an exact form of the base measure (2.5). The regression uses the same $N \times K$ form, with one atom per student and value range and a value drawn inside the range (Section 2.9). In the classification, keeping the whole vector instead of the most likely class lowered the log loss in every split for every $\alpha$ from 1.78 on (minimum 1.17 against 1.54); for the same reason the regression keeps the whole binned distribution of the LLM instead of one predicted value.
 -   **How** $\alpha$ **was chosen.** Both parts report results over a grid of $\alpha$. The classification takes the best value on the test sets, with a broad optimum between about 100 and 560 for $n = 120$, which its own limitations call optimistic (Section 9). The regression also chooses $\alpha$ from the labelled data by calibration, which captured the gain for critical thinking but let the CGPA bias through. The gains at the best $\alpha$ should therefore be read as an upper bound on what can be achieved in practice.
 -   **The common lesson.** A moderate weight helps when the LLM carries useful information, and too much weight imports its bias, as Theorem 1 predicts. In the classification, accuracy falls from 0.594 at $\alpha = 100$ to 0.492 at $\alpha = 1000$. In the regression, 1:1 pooling gives the wrong sign of the CGPA effect in every split with 100 labelled students, with or without adjusting for background. In both cases the AI prior is only as good as the LLM's beliefs, which should be checked against the labelled data before they are trusted.
 
@@ -429,17 +429,17 @@ Tables A1 and A2 and Figures A1 to A3 support the exploratory analysis of Sectio
 | outcome | n | setting | $\alpha$ | bias | RMSE | coverage | width | correct sign |
 |-----------------------------------------|--------|----------------------------------|----------------------------|-------------------|-----------------|--------------------|-----------------|----------------|
 | critical thinking | 300 | real data only | 0 | 0.039 | 0.165 | 0.88 | 0.45 | 0.99 |
-|  |  | 1:1 pooling | 600 | −0.097 | 0.128 | 0.97 | 0.52 | 1.00 |
-|  |  | calibration | about 558 | −0.046 | 0.155 | 0.94 | 0.51 | 1.00 |
-| critical thinking | 100 | real data only | 0 | 0.044 | 0.340 | 0.75 | 0.80 | 0.80 |
-|  |  | 1:1 pooling | 600 | −0.145 | 0.160 | 0.99 | 0.65 | 1.00 |
-|  |  | calibration | about 489 | −0.049 | 0.246 | 0.92 | 0.74 | 0.92 |
-| CGPA | 300 | real data only | 0 | 0.0001 | 0.0054 | 0.82 | 0.0154 | 0.95 |
-|  |  | 1:1 pooling | 600 | −0.0106 | 0.0109 | 0.49 | 0.0212 | 0.02 |
-|  |  | calibration | about 147 | −0.0037 | 0.0073 | 0.77 | 0.0189 | 0.79 |
-| CGPA | 100 | real data only | 0 | 0.0009 | 0.0103 | 0.78 | 0.0264 | 0.82 |
-|  |  | 1:1 pooling | 600 | −0.0137 | 0.0139 | 0.46 | 0.0271 | 0.00 |
-|  |  | calibration | about 285 | −0.0068 | 0.0110 | 0.76 | 0.0312 | 0.42 |
+|  |  | 1:1 pooling | 600 | −0.100 | 0.129 | 0.85 | 0.38 | 1.00 |
+|  |  | calibration | about 558 | −0.049 | 0.155 | 0.68 | 0.40 | 1.00 |
+| critical thinking | 100 | real data only | 0 | 0.040 | 0.337 | 0.76 | 0.79 | 0.80 |
+|  |  | 1:1 pooling | 600 | −0.146 | 0.161 | 0.90 | 0.46 | 1.00 |
+|  |  | calibration | about 489 | −0.055 | 0.240 | 0.80 | 0.60 | 0.93 |
+| CGPA | 300 | real data only | 0 | 0.0001 | 0.0054 | 0.85 | 0.0155 | 0.97 |
+|  |  | 1:1 pooling | 600 | −0.0107 | 0.0111 | 0.15 | 0.0156 | 0.00 |
+|  |  | calibration | about 147 | −0.0037 | 0.0072 | 0.76 | 0.0176 | 0.79 |
+| CGPA | 100 | real data only | 0 | 0.0006 | 0.0102 | 0.80 | 0.0264 | 0.82 |
+|  |  | 1:1 pooling | 600 | −0.0139 | 0.0141 | 0.02 | 0.0191 | 0.00 |
+|  |  | calibration | about 279 | −0.0066 | 0.0110 | 0.71 | 0.0279 | 0.42 |
 
 ![Figure B1. Distributions of the two outcomes and of weekly AI hours (1200 students). Red: normal density with the same mean and standard deviation, for the two outcomes. CGPA is almost exactly normal and capped at 4; 12% of students report zero AI hours.](../regression/output_final/distributions.png){width=90%}
 
