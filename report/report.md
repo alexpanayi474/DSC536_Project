@@ -1,5 +1,5 @@
 ---
-title: "AI-Powered Bayesian Inference: using LLM predictions as priors for students' academic outcomes"
+title: "AI-Powered Bayesian Inference: LLM priors for skin lesion diagnosis and for students' academic outcomes"
 subtitle: "DSC536 project report, based on O'Hagan & Ročková (2025), arXiv:2502.19231"
 author: "[TODO: names]"
 geometry: margin=2.3cm
@@ -13,523 +13,601 @@ header-includes:
 
 > **Notes for the group (delete before submission).**
 >
-> * **Who writes what.** Sections 1–3 (problem, methodology, assumptions) and 10–11 (discussion,
->   conclusion) are shared: extend them for the classification part. Sections 4–8 are the regression
->   part. Section 9 is for the classification part.
-> * **Length.** The brief asks for about 10–20 pages in total. The regression part is currently about
->   10–11 pages, so it can be shortened if needed (e.g. Section 8, or finding 7 in Section 7.2).
-> * **Working together.** Always `git pull` before editing and push soon after, so we do not overwrite
->   each other. Items marked **[TODO]** need input.
-> * **Numbers and figures** come from `regression/output_v3/` (main analysis, v3 LLM labels) and
->   `regression/output/` (first LLM run, v2). Keep figure paths relative to this file.
+> * **Structure.** Section 2 is the common theory. Section 4 is the classification part (PAD-UFES-20,
+>   full write-up in `classification/06_report.md`) and Section 5 the regression part (Campus AI
+>   Pulse). The regression part keeps only what parallels the classification: the posterior bootstrap
+>   with the AI prior over a grid of $\alpha$, for the models with all covariates. The power prior,
+>   PPI, the choice of $\alpha$ by CV and calibration, the one-predictor models and the v2 LLM run are
+>   left out; the code and outputs are still in `regression/`.
+> * **Numbers and figures** come from `classification/results/`, `regression/output_v3/` and
+>   `report/figures/` (made by `report/make_report_figures.R` from the saved regression results).
+>   Figure paths are relative to this file.
+> * Items marked **[TODO]** need input.
 
-# 1. Problem and research question
+# 1. Introduction
 
-The paper of O'Hagan & Ročková (2025) addresses a practical problem: labelled data are often scarce
-and expensive, while generative AI models can produce predictions for many unlabelled cases at almost
-no cost. These predictions are informative but cannot be trusted blindly, because the AI model may be
-biased or overconfident. The question is how to use AI predictions *coherently* in a Bayesian
-analysis, so that they help when they are good and do little harm when they are not.
+Labelled data are often scarce and expensive, while a large language model (LLM) can give a
+prediction for every unlabelled case at almost no cost. These predictions carry information, but they
+can be biased and cannot be treated as data. O'Hagan & Ročková (2025) propose a way to use them
+coherently inside a Bayesian analysis: the AI is used to build the **prior**, its strength is a single
+number $\alpha$ that can be read as "how many real observations the AI is worth", and the posterior is
+computed by repeatedly fitting a model on real and AI-generated data with random weights.
 
-Their answer is to treat the AI model as a source of *prior information*: AI predictions are turned
-into "imaginary data" that define a prior distribution, and the strength of this prior is a tuning
-parameter that can be chosen from the data.
+We apply the method to two problems that differ in the kind of outcome and therefore in the loss
+function that defines what we estimate:
 
-We apply this idea to a continuous-outcome problem. Using data on university students, we ask:
+* **Classification.** The diagnosis of a skin lesion (six classes) from clinical information
+  (PAD-UFES-20). The parameter is a multinomial logistic regression, defined through the **cross
+  entropy** loss. We ask whether an LLM prior improves the prediction of diagnoses for new patients
+  when only 15% of the patients are labelled, how much weight the LLM should get, and how the prior
+  changes what we learn about the coefficients.
+* **Regression.** Students' critical-thinking score and CGPA from their characteristics and AI use
+  (Campus AI Pulse 2026). The parameter is a linear regression, defined through the **squared
+  error** loss. We ask whether an LLM prior improves the estimate of the effect of weekly AI hours,
+  adjusted for all other covariates, when only 100 or 300 students are labelled.
 
-* How is weekly use of AI tools (`ai_hours_per_week`) related to students' **critical-thinking score**
-  (0–100) and **CGPA** (0–4)?
-* If only a small number of students have known outcomes, can predictions from a large language model
-  (LLM) for the remaining students improve the inference on this effect?
-* How should the weight given to the LLM be chosen, and what happens when the LLM is wrong?
-* **[TODO classification part: research question for the multiclass outcome.]**
+Section 2 explains the theory step by step, for a reader who has not seen the paper, and shows where
+the two problems differ. Section 3 lists the assumptions. Sections 4 and 5 are the two applications,
+Section 6 compares them, and Sections 7 and 8 give the limitations and the conclusion.
 
-This setting is interesting for two reasons. It is a natural use case of the method (outcomes such as
-grades are costly to collect, but student characteristics are easy to obtain), and the topic itself
-is about AI, which makes the question of trusting AI predictions particularly relevant.
+# 2. Theory
 
-# 2. Methodology
+## 2.1 The data and the unknown distribution
 
-## 2.1 Target of inference
+We write one record as $Z = (Y, X)$: an outcome $Y$ and a vector of features $X$. We observe $n$
+labelled records $D_n = \{(Y_i, X_i)\}_{i=1}^n$ and $N$ unlabelled records, for which we only see
+$X^*_1, \dots, X^*_N$. The basic assumption is
 
-We observe $n$ labelled students $D_n = \{(Y_i, X_i)\}_{i=1}^n$ and $m$ unlabelled students
-$X_1^*, \dots, X_m^*$. Following the paper, the parameter of interest is defined as the minimiser of a
-loss under the unknown data-generating distribution $F_0$:
-$$\theta_0 = \arg\min_\theta \int \ell(\theta; Y, X)\, dF_0(Y, X), \qquad \ell(\theta; Y, X) = (Y - X^\top\theta)^2 .$$
-With squared-error loss, $\theta_0$ is the population least-squares coefficient vector. This does not
-require the linear model to be exactly true: $\theta_0$ is the best linear approximation. Our quantity
-of interest is the component of $\theta_0$ for `ai_hours_per_week`.
+> **(A1)** The labelled records are independent draws from an unknown distribution $F_0$ of $(Y, X)$,
+> and the unlabelled records come from the same population.
 
-## 2.2 The AI prior: a Dirichlet process with an AI base measure
+We do **not** assume a parametric model such as "$Y \mid X$ is normal with mean $X^\top\beta$". The
+unknown is the whole distribution $F_0$ of the population. This is why the method is called
+**non-parametric**: the object we put a prior on is a distribution, not a finite vector of
+parameters.
 
-Instead of placing a prior on $\theta$, the paper places a non-parametric prior on the whole
-data-generating distribution,
-$$F \sim \mathrm{DP}(\alpha, F_{AI}),$$
-and the prior on $\theta$ is implied through $\theta(F) = \arg\min_\theta \int \ell\, dF$. The
-**base measure** $F_{AI}$ describes what the AI "believes" the data look like:
+## 2.2 The parameter is defined by a loss function
 
-* features $X^*$ are drawn from the empirical distribution of the unlabelled students;
-* given $X^*$, a label $Y^*$ is drawn from the LLM's predictive distribution for that student.
+If there is no model, what do we estimate? The paper (Sec. 3, eq. 3.1) defines the parameter as a
+property of the population: choose a loss $\ell(\theta; y, x)$ that says how badly the value $\theta$
+describes a record, and take the value with the smallest average loss,
+$$\theta(F) = \arg\min_{\theta} \int \ell(\theta; y, x)\, dF(y, x), \qquad \theta_0 = \theta(F_0). \tag{2.1}$$
+**The loss decides which property of the population we ask about.** A simple example without
+features: with $\ell(\theta; y) = (y - \theta)^2$ the minimiser is the mean of $F$, and with
+$\ell(\theta; y) = |y - \theta|$ it is the median (standard results). If we knew $F_0$ we would know
+$\theta_0$, so our uncertainty about $\theta_0$ is uncertainty about $F_0$. Replacing $F$ by the
+empirical distribution of the data gives the familiar estimates (sample mean, least squares, maximum
+likelihood).
 
-The **concentration parameter** $\alpha$ is the prior strength and can be read as an *effective
-number of AI data points*. After observing $D_n$, the posterior is again a Dirichlet process,
-$\mathrm{DP}(\alpha + n, G_n)$ with $G_n = \frac{\alpha}{\alpha+n}F_{AI} + \frac{1}{\alpha+n}\sum_i \delta_{(Y_i,X_i)}$:
-a mixture of the real data and the AI's beliefs, weighted by $n$ and $\alpha$. Two limits are useful:
-$\alpha = 0$ uses only the real data (the Bayesian bootstrap), and $\alpha \to \infty$ uses only the AI.
-Treating every one of the $m$ AI-labelled rows exactly like a real row corresponds to $\alpha = m$.
+The two parts of this project use the same definition (2.1) with different losses.
 
-## 2.3 Posterior computation: the posterior bootstrap
+**Classification: cross entropy.** With $K$ classes, the multinomial logistic model gives class
+probabilities
+$$\pi_k(x; \theta) = \frac{\exp(x^\top \theta_k)}{\sum_{l=1}^{K} \exp(x^\top \theta_l)}, \qquad k = 1, \dots, K,$$
+and the loss is the negative log probability of the true class,
+$$\ell(\theta; y, x) = -\log \pi_y(x; \theta), \qquad
+\theta(F) = \arg\min_\theta \int -\log \pi_y(x; \theta)\, dF(y, x). \tag{2.2}$$
+The loss is small when the model gives a high probability to the class that actually occurs. With the
+empirical distribution, (2.2) is the usual maximum likelihood fit of a multinomial logistic
+regression. Coefficients are interpreted as contrasts against a reference class,
+$\beta_k = \theta_k - \theta_{\mathrm{BCC}}$, because the softmax does not change if the same vector is
+added to every $\theta_k$.
 
-Samples from the posterior of $\theta$ are obtained by optimisation rather than MCMC (paper,
-Algorithm 1). For $t = 1, \dots, B$:
+**Regression: squared error.** With a continuous outcome,
+$$\ell(\theta; y, x) = (y - x^\top \theta)^2, \qquad
+\theta(F) = \arg\min_\theta \int (y - x^\top \theta)^2\, dF(y, x), \tag{2.3}$$
+and $\theta(F)$ is the population least-squares coefficient vector. With the empirical distribution,
+(2.3) is ordinary least squares.
 
-1. draw $m$ imaginary rows $(X_j^*, Y_j^*)$ from $F_{AI}$;
-2. draw weights $(w_{1:n}, w^*_{1:m}) \sim \mathrm{Dir}(1, \dots, 1, \alpha/m, \dots, \alpha/m)$;
-3. compute the weighted least-squares fit
-   $\theta^{(t)} = \arg\min_\theta \sum_i w_i (Y_i - X_i^\top\theta)^2 + \sum_j w_j^* (Y_j^* - X_j^{*\top}\theta)^2$.
+| | Classification (Section 4) | Regression (Section 5) |
+|:---|:---|:---|
+| Outcome $Y$ | one of 6 diagnoses | critical-thinking score (0 to 100) or CGPA (0 to 4) |
+| Loss $\ell(\theta; y, x)$ | $-\log \pi_y(x;\theta)$, cross entropy | $(y - x^\top\theta)^2$, squared error |
+| $\theta(F)$ | best multinomial logistic classifier under $F$ | best linear predictor under $F$ |
+| Fit for a weighted $F$ | weighted multinomial logistic regression | weighted least squares |
+| What we look at | predictions for new patients, coefficients | the coefficient of AI hours |
 
-The draws $\theta^{(1)}, \dots, \theta^{(B)}$ are independent posterior samples, so the algorithm is
-simple and embarrassingly parallel. We use $B = 200$ and report the posterior mean and the 5%–95%
-quantiles (90% credible interval), as in the paper.
+In both cases **the model does not have to be correct**. $\theta_0$ is the best logistic classifier or
+the best linear approximation in the population, whatever the true relationship is.
 
-**Intuition from the theory.** The paper's Theorem 1 shows that, with $\alpha = \gamma n$, the
-posterior is approximately normal and centred at the minimiser of
-$\frac{1}{n}\sum_i \ell(\theta; Y_i, X_i) + \frac{\gamma}{m}\sum_j \ell(\theta; Y_j^*, X_j^*)$,
-with a sandwich covariance. The practical message is that the posterior is a compromise between the
-real-data estimate and the "AI estimate", and **if the AI is biased, the posterior is biased by an
-amount that grows with $\alpha$**. The method does not remove this bias; it controls its weight.
+## 2.3 The Dirichlet distribution
 
-## 2.4 A parametric comparison: the power (catalytic) AI prior
+The prior we need is built from the Dirichlet distribution. A draw $w = (w_1, \dots, w_J)$ from
+$\mathrm{Dir}(a_1, \dots, a_J)$ is a vector of positive weights that add up to one, a random
+"die" with $J$ faces. Its density is
+$$p(w) = \frac{\Gamma(a_1 + \dots + a_J)}{\Gamma(a_1) \cdots \Gamma(a_J)}\; w_1^{a_1 - 1} \cdots w_J^{a_J - 1},$$
+and for $J = 2$ it is the Beta distribution. With $a_0 = \sum_j a_j$ (standard results):
+$$\mathbb{E}[w_j] = \frac{a_j}{a_0}, \qquad \mathrm{Var}[w_j] = \frac{a_j (a_0 - a_j)}{a_0^2 (a_0 + 1)}. \tag{2.4}$$
+The relative sizes of the $a_j$ set the average die, and their sum $a_0$ sets how close the draws are
+to it. The $a_j$ can be read as imaginary counts: $\mathrm{Dir}(5, 1, 1)$ is "as if face 1 had been
+seen 5 times and the others once".
 
-The paper also discusses (Section 2.1) priors that plug AI data directly into a parametric likelihood.
-We use the "population catalytic" version as a comparison:
-$$\pi(\theta, \sigma^2 \mid D_n) \propto L(\theta, \sigma^2; D_n)\,
-\exp\Big\{\tfrac{\alpha}{m}\sum_{j=1}^m \mathrm{E}_{AI}\big[\log L(\theta, \sigma^2; Y_j^*, X_j^*)\big]\Big\}\,\pi_0(\theta, \sigma^2),$$
-where the expectation is over the LLM's predictive distribution and $\pi_0$ is a vague
-normal-inverse-gamma prior. For the normal linear model this posterior is available in closed form,
-because the expected log-likelihood only needs $\mathrm{E}[Y^*]$ and $\mathrm{E}[Y^{*2}]$. The paper
-prefers the non-parametric version because the power prior assumes that both the model and the AI
-data come from the same parametric family ("double mis-specification").
+**Conjugacy with the multinomial.** If we roll the die $n$ times and see face $j$ $c_j$ times, the
+likelihood is multinomial, $p(c \mid w) \propto w_1^{c_1} \cdots w_J^{c_J}$. Multiplying by the
+prior density gives
+$$p(w \mid c) \propto w_1^{a_1 + c_1 - 1} \cdots w_J^{a_J + c_J - 1}, \qquad
+w \mid c \sim \mathrm{Dir}(a_1 + c_1, \dots, a_J + c_J). \tag{2.5}$$
+Prior imaginary counts plus observed counts, exactly as Beta prior and binomial data give a Beta
+posterior. With $a = (1, \dots, 1)$ on the $n$ observed points the weights are those of Rubin's
+**Bayesian bootstrap**.
 
-## 2.5 Choosing $\alpha$
+## 2.4 The Dirichlet process prior with an AI base measure
 
-The value of $\alpha$ decides how much the analysis relies on the AI. Following Section 4.1 of the
-paper we use two data-driven rules that only use the labelled data:
+A distribution of $(Y, X)$ is a die with infinitely many faces, one for every possible record. The
+**Dirichlet process** (Ferguson, 1973) is the Dirichlet distribution for this case. We write
+$$F \sim \mathrm{DP}(\alpha, F_{AI}), \tag{2.6}$$
+which means that for every partition $A_1, \dots, A_r$ of the space of records,
+$(F(A_1), \dots, F(A_r)) \sim \mathrm{Dir}(\alpha F_{AI}(A_1), \dots, \alpha F_{AI}(A_r))$. By (2.4),
+$\mathbb{E}[F(A)] = F_{AI}(A)$: the **base measure** $F_{AI}$ is our prior guess of the population, and
+the **concentration** $\alpha$ is how sure we are of it, a prior sample size (paper, Sec. 3.2).
 
-* **Out-of-sample prediction (CV).** For each $\alpha$ on a grid, compute the 10-fold cross-validated
-  log predictive density of the labelled data, and choose the best $\alpha$. $\alpha = 0$ means
-  "the AI predictions do not add value" (paper, Section 6).
-* **Coverage calibration** (paper Section 4.1.1, after Syring & Martin). Bootstrap the labelled data;
-  in each bootstrap sample compute the 90% interval for every $\alpha$ and check whether it covers the
-  estimate from the original labelled data (the "truth" of the bootstrap world). Choose the **largest**
-  $\alpha$ whose estimated coverage is at least 90%. To keep this fast, the posterior-bootstrap
-  interval inside the loop is replaced by its normal approximation from Theorem 1; we checked that the
-  two agree well (`theorem1_check.csv`).
+**The base measure is built from the AI** (paper, Sec. 3.2.1). It is a distribution of the features
+times a distribution of the outcome given the features,
+$$f_{AI}(y^*, x^*) = f^X_{AI}(x^*)\; f^Y_{AI}(y^* \mid x^*),$$
+where $f^X_{AI}$ puts mass $1/N$ on each unlabelled record (real features), and
+$f^Y_{AI}(\cdot \mid x^*_j)$ is the **LLM's predictive distribution** for record $j$. In words:
+pick an unlabelled case at random, and give it an outcome drawn from what the LLM says about it. The
+prior therefore contains two kinds of trust: the LLM's own certainty about each case (a probability
+0.95 or 0.5 for a class) is inside $F_{AI}$, and our overall trust in the LLM is $\alpha$. The LLM
+must never see the labelled outcomes, otherwise the data would be used twice.
 
-## 2.6 Benchmark: prediction-powered inference (PPI)
+The two applications build $f^Y_{AI}$ differently.
 
-The paper compares its method with prediction-powered inference (Angelopoulos et al., 2023), a
-frequentist method for the same setting, and presents its approach as a Bayesian counterpart of it.
-PPI needs one AI prediction $f(X)$ for every student, labelled or not. For a regression coefficient it
-combines three least-squares fits: $\hat\theta^{Y}_{L}$ (real outcomes, labelled students),
-$\hat\theta^{f}_{L}$ (AI predictions, labelled students) and $\hat\theta^{f}_{U}$ (AI predictions,
-unlabelled students):
-$$\hat\theta(\lambda) = \hat\theta^{Y}_{L} + \lambda\,\big(\hat\theta^{f}_{U} - \hat\theta^{f}_{L}\big).$$
-With $\lambda = 1$ (PPI) this equals the AI-based estimate $\hat\theta^{f}_{U}$ minus the AI's bias
-measured on the labelled students ($\hat\theta^{f}_{L} - \hat\theta^{Y}_{L}$, the "rectifier"), so the
-estimate is unbiased however wrong the AI is. PPI++ (Angelopoulos, Duchi & Zrnic, 2023) chooses
-$\lambda \in [0, 1]$ to minimise the variance: $\lambda \approx 0$ ignores useless predictions and
-returns the real-data estimate. Confidence intervals follow from the central limit theorem with
-robust (sandwich) variances. As the AI prediction we use the mean of the LLM's distribution for each
-student. The key difference from the AI prior: PPI *corrects* the AI's bias using the labelled data,
-whereas the AI prior only *down-weights* it through $\alpha$.
+* **Classification.** The LLM gives a probability $p_{jk}$ for each class $k$ of patient $j$. Then
+  $F_{AI}$ is a discrete distribution on $NK$ points,
+  $$F_{AI} = \sum_{j=1}^{N} \sum_{k=1}^{K} \frac{p_{jk}}{N}\, \delta_{(k,\, x^*_j)}. \tag{2.7}$$
+* **Regression.** The LLM gives probabilities over value ranges (10 bins of width 10 for the
+  critical-thinking score, 8 bins of width 0.5 for CGPA). An outcome is drawn by choosing a bin with
+  these probabilities and then a value uniformly inside it, so $F_{AI}$ is continuous in $y$.
+
+## 2.5 The posterior: real data plus AI
+
+By the same conjugacy as (2.5), applied to every partition, the posterior is again a Dirichlet
+process (Ferguson, 1973; paper, Sec. 3.2.2):
+$$F \mid D_n \sim \mathrm{DP}(\alpha + n,\, G_n), \qquad
+G_n = \frac{\alpha}{\alpha + n} F_{AI} + \frac{1}{\alpha + n} \sum_{i=1}^{n} \delta_{(Y_i, X_i)}. \tag{2.8}$$
+**This is Bayes' rule**, posterior $\propto$ prior $\times$ likelihood, where the unknown is $F$, the
+prior is (2.6) and the likelihood is $\prod_i F(\{(Y_i, X_i)\})$, the probability that the population
+produces the observed records. Each real record counts as one observation and the AI counts as
+$\alpha$ observations in total. Two limits are useful: $\alpha = 0$ uses only the real data (the
+Bayesian bootstrap), and $\alpha \to \infty$ uses only the AI. On average the AI receives a share
+$\alpha / (\alpha + n)$ of the total weight; with $n = 120$, $\alpha = 178$ gives 60% and
+$\alpha = 1000$ gives 89%.
+
+A draw of $F$ from (2.8) is, in practice, **a set of random weights on the real and the AI records**.
+
+* **Classification.** Since $F_{AI}$ in (2.7) has only $NK$ points, a posterior draw is exactly
+  $$F = \sum_{i=1}^{n} w_i\, \delta_{(Y_i, X_i)} + \sum_{j, k} w^*_{jk}\, \delta_{(k,\, x^*_j)},
+  \qquad (w, w^*) \sim \mathrm{Dir}\Big(\underbrace{1, \dots, 1}_{n},\ \frac{\alpha p_{11}}{N}, \dots, \frac{\alpha p_{NK}}{N}\Big). \tag{2.9}$$
+* **Regression.** $F_{AI}$ is continuous, so the paper's Algorithm 1 approximates it with $m$ draws
+  $(Y^*_j, X^*_j)$ from $F_{AI}$, new in every iteration, each with parameter $\alpha/m$:
+  $(w, w^*) \sim \mathrm{Dir}(1, \dots, 1, \alpha/m, \dots, \alpha/m)$. A larger $m$ gives a better
+  approximation; $m$ is not the strength of the prior, $\alpha$ is.
+
+## 2.6 From the weights to the coefficients: the posterior bootstrap
+
+A draw of $F$ is a weighted set of records, so the integral in (2.1) becomes a weighted sum, and the
+corresponding $\theta$ is the minimiser of a **weighted loss** (paper, eq. 3.8):
+$$\theta^{(t)} = \arg\min_{\theta}\ \Big\{ \sum_{i=1}^{n} w^{(t)}_i\, \ell(\theta; Y_i, X_i)
++ \sum_{j} w^{*(t)}_j\, \ell(\theta; Y^*_j, X^*_j) \Big\}. \tag{2.10}$$
+With the two losses of Section 2.2:
+
+* **Classification**, cross entropy: $\theta^{(t)}$ minimises
+  $-\sum_i w_i \log \pi_{Y_i}(X_i; \theta) - \sum_{j,k} w^*_{jk} \log \pi_k(x^*_j; \theta)$, a
+  **weighted multinomial logistic regression**. Each unlabelled patient enters $K$ times, once with
+  each class as the outcome, with a weight that is larger when the LLM thinks the class is likely.
+* **Regression**, squared error: $\theta^{(t)}$ minimises
+  $\sum_i w_i (Y_i - X_i^\top\theta)^2 + \sum_j w^*_j (Y^*_j - X^{*\top}_j\theta)^2$, a **weighted
+  least-squares** fit with the closed form $\theta^{(t)} = (X^\top W X)^{-1} X^\top W y$, where $W$ is
+  the diagonal matrix of the weights.
+
+**A small example** (cross entropy, two classes, no features). The model is
+$P(\mathrm{MEL}) = q = 1/(1 + e^{-\beta_0})$ and (2.10) is
+$-(\sum w_{\mathrm{MEL}}) \log q - (\sum w_{\mathrm{BCC}}) \log(1 - q)$. Setting the derivative to zero
+gives $q = \sum w_{\mathrm{MEL}} / \sum w$ and $\beta_0 = \log(\sum w_{\mathrm{MEL}} / \sum w_{\mathrm{BCC}})$:
+the coefficient is the log ratio of the weights of the two classes. With features there is no closed
+form, and the fit is computed numerically (`nnet::multinom` with weights).
+
+**The algorithm** (paper, Algorithm 1). For $t = 1, \dots, B$: draw the weights as in Section 2.5 (in
+the regression, also draw the $m$ AI records), then compute (2.10). The draws
+$\theta^{(1)}, \dots, \theta^{(B)}$ are independent samples from the posterior of $\theta$: there is no
+Markov chain, no burn-in and no convergence check, and the $B$ fits can run in parallel. From them we
+get credible intervals for any coefficient and, in the classification, posterior predictive class
+probabilities for a new patient (paper, eq. 5.1),
+$$\hat\pi_k(x) = \frac{1}{B} \sum_{t=1}^{B} \pi_k(x; \theta^{(t)}), \qquad \hat y(x) = \arg\max_k \hat\pi_k(x). \tag{2.11}$$
+
+## 2.7 What $\alpha$ does
+
+The paper's Theorem 1 shows that, with $\alpha = \gamma n$ and $n$ large, the posterior of $\theta$ is
+approximately normal and centred at the minimiser of
+$\frac{1}{n}\sum_i \ell(\theta; Y_i, X_i) + \frac{\gamma}{m}\sum_j \ell(\theta; Y^*_j, X^*_j)$. The
+posterior is therefore a compromise between the real-data fit and the fit on the AI data. **If the AI
+is biased, the posterior is biased by an amount that grows with $\alpha$**: the method does not remove
+the AI's bias, it controls how much of it we accept in exchange for lower variance. This is why
+$\alpha$ is tuned, and why we report results over a grid of $\alpha$ (paper, Sec. 4.1).
 
 # 3. Assumptions
 
-* **Exchangeable labelled data.** The labelled students are an i.i.d. sample from $F_0$; the
-  unlabelled students come from the same population (their features define $F_{AI}$'s marginal).
-* **The AI is external information.** The LLM's predictions must not be derived from the labelled
-  data; otherwise the data would be used twice (the paper contrasts this with catalytic priors).
-  In our implementation the LLM only sees the features of the unlabelled students.
-* **Loss-based target.** Inference is about the least-squares projection $\theta_0$; the linear model
-  need not be correct. (The power prior, in contrast, assumes a correct normal linear model.)
-* **The AI's predictive distribution is meaningful.** The prior uses the full LLM distribution, so it
-  matters whether the LLM's stated probabilities reflect real knowledge and uncertainty.
-* **Choosing $\alpha$ from the labelled data is informative.** Both rules assume the labelled sample
-  is large enough to tell whether the AI agrees with the data.
-* **For PPI:** the labelled students are a random sample of the same population as the unlabelled
-  ones, and the predictions come from a fixed model that has not been fitted to the labelled data.
-  Its intervals are asymptotic (large-sample) approximations.
+* **Independent records (A1).** In the classification this is why we keep one lesion per patient
+  (Section 4.1).
+* **The LLM is external information.** It only sees the features of each case and general knowledge,
+  never the labelled outcomes.
+* **Loss-based target.** We estimate the best logistic classifier or the best linear approximation;
+  the models need not be correct.
+* **The LLM's stated probabilities mean something.** The prior uses the LLM's full predictive
+  distribution, so it matters whether its probabilities reflect real knowledge and uncertainty.
+* **Same population.** The unlabelled cases, whose features form $f^X_{AI}$, come from the same
+  population as the labelled ones.
 
-# 4. Data
+# 4. Classification: diagnosis of skin lesions (PAD-UFES-20)
 
-**Source.** *Campus AI Pulse 2026: Student AI Usage & Academic Performance* (Aamir, 2026), file
-`campus_ai_pulse_2026.csv`, published on Kaggle under the CC BY-NC-SA 4.0 licence. The description
-states that the data are **synthetic**: "records are simulated for learning, research practice and
-portfolio projects. They are not responses from real students". We therefore use the data to study how
-the method behaves, not to draw conclusions about real students.
+## 4.1 Data and cleaning
 
-The file contains 1200 students and 24 variables on demographics, study programme, university AI
-policy, AI-tool use, study habits and outcomes. We use 12 predictors: age, gender, country, university
-type, programme, year of study, university AI policy, main AI tool, main use case, AI hours per week,
-percentage of assignment work done with AI, and study hours per week. The other variables are the
-student ID, two further indicators of AI use (`uses_ai`, which is already implied by zero AI hours,
-and `paid_ai_subscription`), the self-rated prompt skill, and six variables that describe consequences of AI use measured at the
-same time as the outcomes (AI-dependency score and level, time saved, integrity concern, AI-detector
-flag, would recommend AI); these are not used. `primary_use_case = "No AI use"` coincides exactly with
-`primary_ai_tool = "No AI tool"` (the same 148 students), so `primary_use_case` is dropped from the
-models with all covariates.
+PAD-UFES-20 (Pacheco et al., 2020) contains skin lesions from a dermatology programme in Brazil, with
+clinical information collected at the visit; we use only this metadata, not the images. The outcome
+has six classes: three cancers, basal cell carcinoma (**BCC**), squamous cell carcinoma (**SCC**) and
+melanoma (**MEL**), the precancerous actinic keratosis (**ACK**), and the benign nevus (**NEV**) and
+seborrheic keratosis (**SEK**). The features are age, sex, Fitzpatrick skin type, body region, two
+diameters, lifestyle and background variables, and symptoms reported by the patient (itch, bleeding,
+pain, and whether the lesion grew, changed or is raised).
 
-**Quality checks.** The data are clean: no missing values, duplicates or impossible values, no
-leakage from the outcomes (no single variable explains more than 5% of either outcome), and no rare
-factor levels. Two features need care. First, consistent with the data being simulated, CGPA is
-almost exactly normally distributed (skewness 0.00) and capped at 4.0. Second, the signal is weak: on
-all 1200 students,
+The cleaning (script `01_clean.R`) removes three sources of leakage or dependence:
 
-| outcome | $\hat\beta$ (AI hours) | 95% CI | $R^2$ |
-|---|---|---|---|
-| critical-thinking score | −0.301 | [−0.441, −0.160] | 0.015 |
-| CGPA | 0.0079 | [0.0032, 0.0125] | 0.009 |
+1. The variable `biopsed` is dropped, because every cancer was biopsied.
+2. The raw file has one row per image; we keep one row per lesion, identified by the pair
+   (patient, lesion), which gives 1891 lesions.
+3. The patient variables are missing together only for benign lesions that were not biopsied, so
+   missingness reveals the class. We keep complete cases only (1163 lesions).
+4. To satisfy (A1), we keep **one random lesion per patient**: lesions of the same patient share
+   patient variables and cannot be treated as independent.
 
-![**Figure 1.** Distributions of the two outcomes and of weekly AI hours (1200 students). CGPA is
-almost exactly normal and capped at 4; 12% of students report zero AI hours.](../regression/output/data_check/distributions.png){width=100%}
+The final data have **794 patients and 50 features** (after one-hot encoding; the answer "unknown"
+is kept as its own level). The classes are strongly unbalanced: BCC 449 (56.5%), ACK 137, SCC 111,
+NEV 46, MEL 31 and SEK 20 (2.5%). Always predicting BCC already gives an accuracy of 0.570, so the
+main metric is the **macro F1**, the F1 score averaged with equal weight over the six classes.
 
-One extra hour of AI use per week goes with about 0.3 points lower critical-thinking score and a
-negligible change in CGPA. AI hours are strongly correlated with the share of assignments done with AI
-($r = 0.87$), which inflates the uncertainty in the models with all covariates.
+The exploratory analysis (`02_eda.Rmd`) shows that age (NEV patients are much younger),
+body region (BCC on the nose and face, ACK on the forearm and hands, NEV and MEL on the back) and the
+symptoms (itch and bleeding for BCC, ACK and SCC; change and growth for MEL) carry most of the signal,
+in line with clinical expectations.
 
-# 5. Eliciting the LLM prior
+## 4.2 The LLM prior
 
-**Split.** With a fixed seed the students are split into 300 labelled and 900 unlabelled ("AI")
-students; the outcomes of the AI students are hidden from the analysis and used only for evaluation.
+We used `claude-haiku-5-5` through the Anthropic API, **one call per patient** (script
+`03_llm_prior.R`). Following the paper's Appendix A.1, a fixed system message explains
+each feature and gives a clinical profile of each diagnosis from general medical knowledge; the case is
+a list of features, and the model returns a probability for each class. The prompt contains nothing
+learned from our data and was fixed before the full run. All 794 answers were valid, for about 0.36 US
+dollars.
 
-**Two elicitations.** For every AI student we send the student's features to an LLM through the Groq
-API and ask for a probability distribution over 8 CGPA bins (width 0.5) and 10 critical-thinking bins
-(width 10), returned as JSON. The base measure $F_{AI}$ draws a bin from these probabilities and then
-a value uniformly within the bin.
+Evaluated against the true labels, the LLM's most likely class is correct for 41.1% of the patients,
+below the 56.5% of always predicting BCC, but the average probability it gives to the true class is
+0.29, well above the 0.167 of a uniform guess. The errors are systematic: BCC is often called SCC or
+MEL. The LLM is therefore **informative but biased**, towards SCC and MEL and away from BCC.
 
-*Why a distribution over bins.* The prior is built from the AI's *predictive distribution*
-$f_{AI}(Y \mid X)$, not from a single prediction: the paper recommends keeping the randomness of the AI
-output (Section 3.2.1) and shows that imputing single "best guesses" can bias the result, while sampling
-from the AI's probabilities does not (Section 5.2). For a categorical outcome the paper simply asks the
-LLM for a probability per class (Section 5.1). Our outcomes are continuous; the closest match to the
-paper's definition of the AI as a random generator of labels would be to prompt the LLM many times for
-a single value, which would multiply the number of API calls. Asking for probabilities over value
-ranges (a histogram) approximates this distribution in one call, respects the bounds of both outcomes
-(0–100 and 0–4), and allows any shape, unlike, for example, a normal distribution described by a mean
-and a standard deviation. Its cost is some rounding noise from drawing within bins of width 10 and 0.5.
-Because least squares is linear in the outcome, this noise does not shift the estimated effect; it
-only widens the intervals. Where a single number per student is needed (PPI), we use the mean of the
-LLM's distribution.
+## 4.3 Experimental design
 
-We ran the elicitation twice:
+We make **10 random splits** of the 794 patients, stratified by class (script `04_posterior_bootstrap.R`):
+15% labelled ($n = 120$; on average 3 SEK and 5 MEL), 65% unlabelled ($N = 516$, whose LLM
+probabilities form $F_{AI}$ as in (2.7)) and 20% test (158 patients, used only for evaluation). For
+every split and every $\alpha$ in a grid of 18 values from 0 to 1000 we run the posterior bootstrap
+with $B = 200$ weighted multinomial logistic fits and predict the test patients with (2.11). The
+splits are the same for every $\alpha$, so comparisons are paired within splits. We also report four
+references on the same splits: always predicting BCC, the LLM's most likely class, a fit on the AI
+probabilities only (the limit $\alpha \to \infty$), and an ordinary fit on the labelled patients only.
 
-| | first run (v2) | main run (v3), in the style of the paper |
-|---|---|---|
-| model | `gpt-oss-20b` | `gpt-oss-120b` (larger reasoning model; the paper used OpenAI's o4-mini) |
-| students per request | 15 | 1 (as in the paper) |
-| prompt | short description of the task | detailed prompt following the paper's Appendix A.1: role, meaning and scale of every feature, task, output format |
-| temperature / reasoning effort | 0.4 / low | 0.7 / medium (as in the paper) |
-| students labelled | 900 AI students | 900 AI students, plus the 300 labelled students for PPI |
+## 4.4 Results
 
-Both models are open-weight models by OpenAI served by Groq, which makes the elicitation reproducible
-(part of the v3 run went through OpenRouter to the same Groq service, with indistinguishable answers).
-Like the paper's prompt, the v3 prompt explains the inputs in detail. Unlike the paper, it gives no
-expert guidance on how each feature affects the outcomes (the paper's "disease profiles"), because
-here that would mean writing our own answer into the prior.
+**Table 1.** References, mean over the 10 splits (standard deviation over splits).
 
-**Lessons from implementation.** A first version of the pipeline had three problems that would have
-invalidated the results: the random seed was set *after* the split, so cached LLM answers were
-attached to different students on every run; answers were matched by their position in the reply
-rather than by student ID; and many answers were degenerate (all probability on one bin, or the same
-answer for all 15 students in a batch). These were fixed before any analysis. The method itself is
-simple, but the elicitation step needs careful engineering.
+| Reference | Macro F1 | Accuracy | Log loss |
+|:---|---:|---:|---:|
+| Always predict BCC | 0.121 (0.000) | 0.570 (0.000) | not defined |
+| LLM most likely class | 0.340 (0.038) | 0.397 (0.036) | 1.483 |
+| Fit on AI probabilities only | 0.360 (0.046) | 0.420 (0.039) | 1.446 |
+| Fit on labelled patients only | 0.343 (0.034) | 0.553 (0.038) | 5.109 |
 
-**Quality of the LLM predictions.** Table 1 compares both runs with the hidden true outcomes of the
-900 AI students ("LLM" = mean of the LLM's distribution for each student).
+**Table 2.** Posterior bootstrap with the AI prior, mean over the 10 splits (standard deviation of the
+macro F1), and paired comparison with $\alpha = 0$.
 
-**Table 1.** LLM predictions vs true outcomes, 900 AI students.
+| $\alpha$ | Macro F1 | Accuracy | Log loss | Macro F1 minus $\alpha = 0$ | Splits better than $\alpha = 0$ |
+|:---|---:|---:|---:|---:|---:|
+| 0 | 0.342 (0.039) | 0.557 | 3.205 | | |
+| 1 | 0.343 (0.049) | 0.560 | 2.137 | +0.000 | 6 of 10 |
+| 10 | 0.377 (0.051) | 0.572 | 1.351 | +0.034 | 8 of 10 |
+| 31.6 | 0.394 (0.059) | 0.584 | 1.212 | +0.052 | 9 of 10 |
+| 100 | 0.409 (0.069) | 0.594 | 1.166 | +0.067 | 10 of 10 |
+| 178 | 0.418 (0.055) | 0.582 | 1.177 | +0.075 | 10 of 10 |
+| 316 | 0.415 (0.058) | 0.558 | 1.215 | +0.072 | 10 of 10 |
+| 1000 | 0.395 (0.058) | 0.492 | 1.315 | +0.053 | 9 of 10 |
 
-| outcome | run | mean | correlation with truth | MSE | AI-hours slope |
-|---|---|---|---|---|---|
-| critical thinking | v2 | 71.5 | −0.03 | 317 | **+0.33** |
-| | v3 | **62.4** | 0.09 | 158 | **−0.42** |
-| | truth | 61.8 | | 138 (variance) | −0.30 |
-| CGPA | v2 | 3.19 | −0.01 | 0.28 | +0.022 |
-| | v3 | 2.88 | 0.05 | 0.21 | −0.006 |
-| | truth | 3.05 | | 0.15 (variance) | +0.008 |
+![**Figure 1.** Test macro F1 against $\alpha$, mean and one standard deviation over 10 splits; the
+horizontal lines are the references of Table 1.](../classification/results/posterior_bootstrap/fig_macro_f1_vs_alpha.png){width=85%}
 
-Neither run can predict individual students: the correlations are close to zero and both MSEs are
-larger than the variance, i.e. worse than always predicting the average. But the two runs hold very
-different *beliefs about the population*. The v3 run gets the average critical-thinking score right
-and implies the right direction of the effect of AI use (though about 1.4 times too strong), whereas
-v2 is almost ten points too optimistic and implies the **opposite** direction. For CGPA it is the
-other way round: v2 has the right direction (but more than twice too strong) and v3 the wrong one.
-The v3 predictions for the 300 labelled students show the same pattern (average 61.8 vs 61.3;
-AI-hours slope −0.47 vs −0.32 for critical thinking, −0.002 vs +0.007 for CGPA). As the results show,
-it is this population-level relationship, not the accuracy for individual students, that determines
-whether the AI prior helps.
+* **A small $\alpha$ does nothing.** Up to $\alpha \approx 3$ the AI rows carry less than 3% of the
+  weight, and the macro F1 stays at the level of $\alpha = 0$.
+* **A moderate to large $\alpha$ helps clearly.** The macro F1 is highest at $\alpha = 178$, 0.418
+  against 0.342 at $\alpha = 0$, and the AI prior is better than $\alpha = 0$ in all 10 splits for
+  $\alpha$ between 100 and 316. This is also better than both the labelled data alone (0.343) and the
+  AI alone (0.360): **the two sources of information are complementary.**
+* **The gain comes from recall on the rare classes.** The F1 of MEL rises from 0.15 to 0.32 and that of
+  SCC from 0.22 to 0.30 ($\alpha = 0$ against $\alpha = 178$); SEK, with 3 labelled patients per
+  split, stays very low with or without the AI.
+* **Too much weight hurts.** At $\alpha = 1000$ (89% of the weight on the AI) the accuracy drops to
+  0.492, because the posterior inherits the LLM's tendency to under predict BCC, as Theorem 1
+  predicts.
+* **Probabilities improve much more than labels.** The log loss falls from 3.2 to 1.2. With 120
+  patients and 50 features the labelled-only fit is close to separating the data and gives extreme
+  probabilities; the AI prior acts as a regulariser.
 
-# 6. Experimental design
+## 4.5 Full LLM probabilities against the most likely class
 
-For both outcomes we fit two models: AI hours only, and AI hours plus all covariates. We use $n = 300$
-and $n = 100$ labelled students and a grid of $\alpha \in \{0, 1, 3, 10, 30, 100, 300, m, 1000\}$.
-We compare: real data only ($\alpha = 0$), 1:1 pooling ($\alpha = m$, i.e. treating AI labels as
-real), $\alpha$ chosen by CV or by coverage calibration (for both the posterior bootstrap and the power
-prior), and the benchmark PPI and PPI++.
+In the paper's skin example the AI enters through its most likely class only (Sec. 5.1). We use the
+whole probability vector (2.7). To see whether this matters, we repeated the experiment with $p_j$
+replaced by a one-hot vector on the most likely class, with the same splits, grid and $B$
+(scripts `04b_argmax.R` and `06_compare_argmax.R`).
 
-The **main analysis uses the v3 labels**. On the saved split the AI data are the $m = 900$ unlabelled
-students. To evaluate the methods we repeat the analysis on **100 random splits**: in each split 600 of
-the 900 AI students form the AI data, the labelled students are drawn from the remaining 600 students
-(every student has an LLM prediction, as PPI requires), and the "truth" is the least-squares
-coefficient on all students *not* used as labelled data. We report bias, root mean squared error
-(RMSE), coverage of the 90% interval, its average width, and how often the estimate has the correct
-sign. The v2 analysis in Section 8 uses exactly the same 100 splits, so the two runs can be compared
-split by split.
+**Table 3.** Full probabilities against the most likely class, mean over 10 splits. "Splits better"
+counts the splits where the full probabilities win.
 
-# 7. Results
+| $\alpha$ | Macro F1, probabilities | Macro F1, most likely class | Splits better (F1) | Log loss, probabilities | Log loss, most likely class | Splits better (log loss) |
+|:---|---:|---:|---:|---:|---:|---:|
+| 10 | 0.377 | 0.389 | 4 of 10 | 1.351 | 1.632 | 10 of 10 |
+| 100 | 0.409 | 0.403 | 6 of 10 | 1.166 | 1.650 | 10 of 10 |
+| 178 | 0.418 | 0.396 | 7 of 10 | 1.177 | 1.760 | 10 of 10 |
+| 562 | 0.411 | 0.387 | 8 of 10 | 1.264 | 2.193 | 10 of 10 |
+| 1000 | 0.395 | 0.384 | 8 of 10 | 1.315 | 2.523 | 10 of 10 |
 
-## 7.1 One split
+![**Figure 2.** Macro F1 (left) and log loss (right) against $\alpha$ for the full LLM probabilities and
+for the most likely class only; the dashed line is $\alpha = 0$.](../classification/results/compare_argmax/fig_compare_argmax.png){width=95%}
 
-**Table 2.** Estimate [90% interval] of the AI-hours coefficient on the saved split, v3 labels
-($m = 900$), AI hours only. In brackets after CV and calibration: the chosen $\alpha$.
+Both versions help. In macro F1 the full probabilities are slightly better for large $\alpha$ (best
+0.418 against 0.403), a tendency rather than a clear result (paired p values between 0.05 and 0.25).
+In log loss they are better in all 10 splits at every $\alpha$ from about 2 on. A hard label treats an
+uncertain LLM answer (say 0.5 against 0.4) as certain, so the posterior becomes overconfident as the AI
+receives more weight; keeping the probabilities lets uncertain answers contribute little.
 
-| method | critical thinking, n = 300 | critical thinking, n = 100 | CGPA, n = 300 | CGPA, n = 100 |
-|---|---|---|---|---|
-| truth | −0.295 | −0.305 | 0.0083 | 0.0077 |
-| real data only | −0.318 [−0.541, −0.094] | −0.265 [−0.607, 0.077] | 0.0065 [−0.0011, 0.0141] | 0.0090 [−0.0041, 0.0221] |
-| 1:1 pooling (power prior) | −0.393 [−0.557, −0.230] | −0.398 [−0.585, −0.212] | −0.0034 [−0.0102, 0.0035] | −0.0050 [−0.0129, 0.0029] |
-| power prior, $\alpha$ by CV | −0.318 [−0.542, −0.094] (1) | −0.269 [−0.615, 0.078] (3) | 0.0065 [−0.0011, 0.0141] (0) | 0.0088 [−0.0044, 0.0220] (1) |
-| posterior bootstrap, $\alpha$ by calibration | −0.378 [−0.591, −0.146] (1000) | −0.429 [−0.683, −0.181] (1000) | 0.0026 [−0.0056, 0.0125] (100) | 0.0003 [−0.0187, 0.0150] (100) |
-| PPI | −0.267 [−0.519, −0.015] | −0.281 [−0.638, 0.077] | 0.0022 [−0.0077, 0.0122] | 0.0004 [−0.0177, 0.0185] |
-| PPI++ | −0.318 [−0.522, −0.114] | −0.265 [−0.490, −0.041] | 0.0065 [−0.0014, 0.0144] | 0.0090 [−0.0043, 0.0222] |
+## 4.6 Inference on the coefficients
 
-![**Figure 2.** Posterior mean and 90% interval of the AI-hours coefficient as a function of $\alpha$
-(the effective number of AI data points), 100 labelled students, saved split, v3 labels. Blue: power
-prior; orange: posterior bootstrap (Dirichlet-process prior). Dashed line: truth. The star and the
-triangles mark the $\alpha$ chosen by cross-validation and by coverage calibration.](../regression/output_v3/beta_ai_vs_alpha_n100.png){width=100%}
+For one split and $\alpha = 178$ we compare the 200 posterior draws of the coefficients with 1000 prior
+draws (the same fit without the labelled patients) and with the posterior at $\alpha = 0$
+(script `05_inference.R`). Coefficients are contrasts against BCC; numeric features are
+standardised.
 
-For critical thinking, adding the AI prior moves the estimate towards the LLM's slope, which points
-in the right direction. With 100 labelled students the real data alone are inconclusive (the interval
-contains zero), while 1:1 pooling gives −0.398 [−0.585, −0.212]: a clearly negative effect, with an
-interval that still contains the truth (−0.305). For CGPA the LLM's slope has the wrong sign, and
-1:1 pooling pushes the estimate below zero, so that its interval no longer contains the truth. CV
-gives the AI rows almost no weight in all four cases; coverage calibration gives them a large weight.
-PPI corrects the CGPA bias (its intervals contain the truth) but gains no precision, and PPI++ stays
-close to the real-data estimate.
+**Table 4.** Selected effects, split 1: log odds against BCC with 95% credible intervals.
 
-## 7.2 100 random splits
+| Feature and contrast | Posterior, $\alpha = 178$ | Odds ratio | Posterior, $\alpha = 0$ | Prior: mean (sd) |
+|:---|---:|---:|---:|---:|
+| age, NEV vs BCC | $-1.35$ ($-2.18$, $-0.61$) | 0.26 | $-3.32$ ($-3.82$, $-2.68$) | $-1.33$ (0.60) |
+| not raised, ACK vs BCC | 2.25 (1.09, 3.62) | 9.49 | 6.39 (5.02, 7.80) | 2.82 (0.95) |
+| did not grow, ACK vs BCC | 1.96 (0.38, 3.50) | 7.12 | 9.70 (6.90, 11.60) | 0.63 (1.04) |
+| changed, MEL vs BCC | 2.19 (0.50, 4.26) | 8.94 | 5.03 (3.06, 6.36) | 1.23 (1.29) |
+| back, NEV vs BCC | 3.17 (0.85, 5.97) | 23.9 | 3.60 (1.98, 4.78) | 3.42 (1.71) |
 
-**Table 3.** Performance over 100 random splits, AI-hours coefficient, AI hours only, v3 labels (90%
-intervals; 1:1 pooling and CV use the power prior; for PPI the weight is $\lambda$).
+![**Figure 3.** Posterior means and 95% intervals of the contrasts against BCC for the eight most
+important features, split 1: AI prior with $\alpha = 178$ (blue) against $\alpha = 0$ (orange).](../classification/results/inference/split_01_alpha_178/fig_forest_top.png){width=85%}
 
-| outcome | n | method | mean $\alpha$ / $\lambda$ | bias | RMSE | coverage | width | correct sign |
-|---|---|---|---|---|---|---|---|---|
-| critical thinking | 300 | real data only | 0 | 0.012 | 0.146 | 0.91 | 0.47 | 0.99 |
-| | | 1:1 pooling | $\alpha$ = 600 | −0.075 | **0.108** | 0.93 | 0.37 | 1.00 |
-| | | CV | $\alpha$ ≈ 6.1 | 0.010 | 0.143 | 0.92 | 0.47 | 0.99 |
-| | | posterior bootstrap, calibration | $\alpha$ ≈ 745 | −0.055 | 0.129 | 0.96 | 0.51 | 1.00 |
-| | | PPI | $\lambda$ = 1 | 0.024 | 0.181 | 0.85 | 0.55 | 0.97 |
-| | | PPI++ | $\lambda$ ≈ 0.03 | 0.012 | 0.147 | 0.90 | 0.46 | 0.99 |
-| critical thinking | 100 | real data only | 0 | 0.052 | 0.293 | 0.85 | 0.82 | 0.82 |
-| | | 1:1 pooling | $\alpha$ = 600 | −0.096 | **0.116** | 0.98 | **0.45** | 1.00 |
-| | | CV | $\alpha$ ≈ 6.4 | 0.040 | 0.274 | 0.88 | 0.83 | 0.85 |
-| | | posterior bootstrap, calibration | $\alpha$ ≈ 541 | −0.018 | 0.202 | 0.94 | 0.69 | 0.91 |
-| | | PPI | $\lambda$ = 1 | 0.073 | 0.347 | 0.82 | 0.92 | 0.80 |
-| | | PPI++ | $\lambda$ ≈ 0.14 | 0.049 | 0.296 | 0.81 | 0.81 | 0.81 |
-| CGPA | 300 | real data only | 0 | −0.0004 | 0.0050 | 0.87 | 0.015 | 0.97 |
-| | | 1:1 pooling | $\alpha$ = 600 | −0.0097 | 0.0100 | **0.23** | 0.015 | **0.14** |
-| | | CV | $\alpha$ ≈ 1.6 | −0.0005 | 0.0050 | 0.88 | 0.016 | 0.97 |
-| | | posterior bootstrap, calibration | $\alpha$ ≈ 176 | −0.0039 | 0.0070 | 0.83 | 0.018 | 0.79 |
-| | | PPI | $\lambda$ = 1 | −0.0021 | 0.0065 | 0.89 | 0.020 | 0.89 |
-| | | PPI++ | $\lambda$ ≈ 0.06 | −0.0005 | 0.0051 | 0.88 | 0.016 | 0.95 |
-| CGPA | 100 | real data only | 0 | 0.0007 | 0.0087 | 0.84 | 0.028 | 0.86 |
-| | | 1:1 pooling | $\alpha$ = 600 | −0.0121 | 0.0123 | **0.09** | 0.019 | **0.00** |
-| | | CV | $\alpha$ ≈ 1.6 | 0.0004 | 0.0085 | 0.86 | 0.028 | 0.86 |
-| | | posterior bootstrap, calibration | $\alpha$ ≈ 300 | −0.0058 | 0.0101 | 0.78 | 0.029 | 0.53 |
-| | | PPI | $\lambda$ = 1 | −0.0003 | 0.0098 | 0.88 | 0.032 | 0.81 |
-| | | PPI++ | $\lambda$ ≈ 0.17 | 0.0004 | 0.0088 | 0.85 | 0.028 | 0.85 |
+The posterior with the AI prior agrees with the exploratory analysis and with clinical knowledge:
+older age lowers the odds of a nevus, a lesion that is not raised or did not grow points to ACK, and a
+lesion that changed points to melanoma. The prior and the data interact in an interpretable way: for
+age the LLM already "knew" the effect (prior mean $-1.33$, posterior $-1.35$), while for growth the
+data moved the belief far from the prior (0.63 to 1.96). The labelled-only posterior has much larger
+coefficients with narrow intervals (175 of 250 intervals exclude zero, against 17 with the AI prior),
+which reflects the near separation of 120 patients with 50 features rather than real evidence.
 
-The complete tables, including the models with all covariates, are in `regression/output_v3/`. The
-main findings are:
+# 5. Regression: AI use and students' academic outcomes
 
-1. **When the LLM's belief points the right way, the AI prior helps, most of all with few labels.**
-   For critical thinking with 100 labelled students, 1:1 pooling reduces the RMSE by 60%
-   (0.293 → 0.116), almost halves the width of the interval (0.82 → 0.45), and gives the correct sign
-   in every split. With 300 labelled students the gain is smaller (0.146 → 0.108), as expected when the
-   real data are already informative. The estimates are slightly too negative (bias −0.08 to −0.10)
-   because the LLM exaggerates the effect, but the intervals still contain the truth in 93% (300
-   labelled) and 98% (100 labelled) of splits. The RMSE falls as $\alpha$ grows up to about 300–600
-   (Figure 4).
-2. **When the LLM's belief points the wrong way, a large AI weight fails.** For CGPA, 1:1 pooling
-   covers the truth in only 23% (300 labelled) and 9% (100 labelled) of splits, and the sign is
-   correct in only 14% and 0% of splits. A moderate weight still helps slightly (with 100 labelled
-   students the RMSE falls from 0.0087 at $\alpha = 0$ to 0.0073 at $\alpha = 30$), because pulling a
-   noisy estimate towards a near-zero value reduces its variance more than it adds bias; beyond
-   $\alpha \approx 100$ the coverage drops quickly (0.65–0.71 at $\alpha = 300$, 0.09–0.23 at
-   $\alpha = 600$).
-3. **CV is safe but too cautious.** CV gives the AI rows a weight of about 2 (CGPA) to 6 (critical
-   thinking) data points. This protects the CGPA analysis (coverage 0.86–0.88), but it also misses most
-   of the benefit for critical thinking (RMSE 0.274 instead of 0.116 with 100 labelled students). The
-   reason is that CV judges the AI by how well it predicts *individual* students, which the LLM cannot
-   do (Table 1), while the useful information is the population-level relationship.
-4. **Coverage calibration captures part of the benefit but not the risk.** It usually gives the AI a
-   large weight: for critical thinking this works (RMSE 0.202, coverage 0.94 with 100 labelled
-   students), but for CGPA it lets the LLM's bias through (coverage 0.78, correct sign in 53% of
-   splits). Its bootstrap estimate of coverage follows the actual coverage only roughly (Figure 3).
-5. **The posterior bootstrap gives more honest intervals than the power prior.** The two give almost
-   the same estimates, but with a large AI weight the posterior bootstrap's intervals are wider and
-   cover the truth more often: with 1:1 pooling for CGPA, 0.58 vs 0.23 (300 labelled) and 0.62 vs 0.09
-   (100 labelled). This supports the paper's argument for the non-parametric prior.
-6. **PPI is safe but gains nothing here.** Because it corrects the LLM's bias with the labelled data,
-   PPI stays valid for CGPA (coverage 0.88–0.89, where 1:1 pooling has 0.09–0.23). But it is *less*
-   precise than the real data alone (RMSE 0.347 vs 0.293 for critical thinking with 100 labelled
-   students): PPI gains precision only when the predictions track the outcomes of individual students,
-   and these LLM predictions do not (Table 1), so the correction mostly adds noise. PPI++ detects this
-   and gives the predictions almost no weight ($\lambda \approx 0.03$–$0.17$), reproducing the
-   real-data results. Unlike the AI prior, PPI cannot exploit the LLM's correct belief about the
-   direction of the effect (Figure 5).
-7. **With many covariates, a moderate AI weight is best.** For critical thinking with all covariates
-   and 100 labelled students, the RMSE of the power prior falls from 0.632 at $\alpha = 0$ to 0.345 at
-   $\alpha = 100$ and rises again for larger $\alpha$; CV chooses $\alpha \approx 139$ on average and
-   reaches coverage 0.92, while PPI has RMSE 0.724.
+## 5.1 Data
 
-![**Figure 3.** Coverage of the 90% intervals over 100 random splits (100 labelled students, v3 labels)
-as a function of $\alpha$. Solid: actual coverage (using the truth); dashed: bootstrap estimate used by
-the calibration rule (labelled data only). Dotted line: nominal 90%.](../regression/output_v3/calibration_n100.png){width=100%}
+*Campus AI Pulse 2026* (Aamir, 2026) is a **synthetic** dataset of 1200 students with demographics,
+study programme, university AI policy, AI-tool use, study habits, critical-thinking score (0 to 100)
+and CGPA (0 to 4). We use it to study how the method behaves, not to draw conclusions about real
+students. The model uses **11 covariates**: age, gender, country, university type, programme, year of
+study, university AI policy, main AI tool, AI hours per week, percentage of assignment work done with
+AI, and study hours per week (36 columns after dummy coding). Variables that describe consequences of
+AI use measured at the same time as the outcomes are left out.
 
-![**Figure 4.** RMSE of the AI-hours coefficient over 100 random splits as a function of $\alpha$, v3
-labels, for the power prior (blue) and the posterior bootstrap (orange), with 300 (solid) and 100
-(dashed) labelled students.](../regression/output_v3/replicates_rmse_by_alpha.png){width=100%}
+The quantity of interest is the **coefficient of AI hours per week, adjusted for all other
+covariates**. The signal is weak and the coefficient is hard to estimate: AI hours are strongly
+correlated with the percentage of assignment work done with AI ($r = 0.87$), so the adjusted
+coefficient has a large variance when few students are labelled. On all 1200 students the adjusted
+least-squares coefficient is $-0.46$ for critical thinking and $0.008$ for CGPA.
 
-![**Figure 5.** Method comparison, in the style of the paper's Figure 2. Each line is the 90% interval
-of the AI-hours coefficient on the saved split (v3 labels, AI hours only); the dashed line is the truth.
-On the right: coverage and RMSE over the 100 random splits (Table 3). For critical thinking the AI
-prior gives narrower intervals around the truth; for CGPA, where the LLM's belief points the wrong way,
-1:1 pooling misses the truth, while CV and PPI stay valid.](../regression/output_v3/method_comparison.png){width=100%}
+## 5.2 The LLM prior
 
-# 8. Comparison with the first LLM run (v2)
+We used `gpt-oss-120b` through the Groq API, **one student per call**, with a prompt in the style of
+the paper's Appendix A.1 (role, meaning and scale of every feature, task, output format) and
+temperature 0.7 (script `llm_prior_labels_v3.R`). Unlike in the classification, the prompt gives
+no expert guidance on how each feature affects the outcomes, because here that would mean writing our
+own answer into the prior. The LLM returns a probability for each value range of each outcome, which
+defines $f^Y_{AI}$ (Section 2.4). This is the regression counterpart of asking for class
+probabilities: it keeps the LLM's uncertainty instead of a single predicted value.
 
-The same analysis with the v2 labels shows what happens when the LLM's belief is wrong for the main
-outcome. v2 implies that more AI use goes with *higher* critical thinking (Table 1), and Table 4 shows
-the consequence.
+**Table 5.** LLM predictions (mean of the LLM's distribution) against the hidden true outcomes, 900
+unlabelled students. The last column is the AI-hours coefficient of the model with all covariates,
+fitted to the LLM predictions and to the true outcomes of the same students.
 
-**Table 4.** Critical thinking, AI hours only, 100 random splits, v2 labels (600 of 900 AI students
-per split).
+| Outcome | | Mean | Correlation with truth | MSE | AI-hours coefficient, all covariates |
+|:---|:---|---:|---:|---:|---:|
+| Critical thinking | LLM | 62.4 | 0.09 | 158 | $-0.055$ |
+| | truth | 61.8 | | 138 (variance) | $-0.381$ |
+| CGPA | LLM | 2.88 | 0.05 | 0.21 | $-0.0002$ |
+| | truth | 3.05 | | 0.15 (variance) | $0.0098$ |
 
-| n | method | mean $\alpha$ | bias | RMSE | coverage | correct sign |
-|---|---|---|---|---|---|---|
-| 300 | real data only | 0 | 0.012 | 0.146 | 0.91 | 0.99 |
-| | 1:1 pooling | 600 | 0.432 | 0.442 | **0.01** | **0.02** |
-| | CV | 1.3 | 0.015 | 0.146 | 0.91 | 0.99 |
-| | posterior bootstrap, calibration | 53 | 0.095 | 0.191 | 0.86 | 0.95 |
-| 100 | real data only | 0 | 0.052 | 0.293 | 0.85 | 0.82 |
-| | 1:1 pooling | 600 | 0.557 | 0.563 | **0.00** | **0.00** |
-| | CV | 1.3 | 0.060 | 0.292 | 0.86 | 0.80 |
-| | posterior bootstrap, calibration | 180 | 0.231 | 0.377 | 0.73 | 0.58 |
+The LLM cannot predict individual students (correlations near zero, MSE larger than the variance), and
+after adjusting for the other covariates its predictions imply **almost no effect of AI hours** on
+either outcome. The AI is therefore not informative about the coefficient itself; it mainly says
+"the effect is close to zero".
 
-With v2, treating the AI labels as real data turns the negative effect into a positive one in almost
-every split. CV again gives the AI almost no weight and protects the analysis, while coverage
-calibration lets part of the bias through when only 100 labelled students are available. Because v2
-and v3 use the same 100 splits, the rows for "real data only" are identical to Table 3, and the
-difference is entirely due to the LLM: with 100 labelled students, 1:1 pooling has RMSE 0.563 with the
-v2 labels and 0.116 with the v3 labels.
+## 5.3 Experimental design
 
-The same data, the same method and the same family of models therefore lead to opposite conclusions
-depending on the prompt and the LLM: the v3 prior sharpens the inference on critical thinking, while
-the v2 prior reverses it.
+The students are split into labelled and unlabelled sets (script `regression_power_prior.R`, v3
+labels). We use $n = 100$ and $n = 300$ labelled students and the values 0, 1, 3, 10, 30, 100, 300 and
+1000 for $\alpha$, plus $\alpha = m$, which treats every AI row like a real row (1:1 pooling). The posterior bootstrap
+uses $B = 200$ weighted least-squares fits, the version of Algorithm 1 with $m$ AI records drawn anew
+in each iteration (Section 2.5), and 90% credible intervals from the 5% and 95% quantiles, as in the
+paper.
 
-# 9. Application to a multiclass outcome
+* **Saved split:** $m = 900$ unlabelled students form $F_{AI}$, and the labelled students are drawn
+  from the other 300.
+* **100 random splits:** in each split 600 of the 900 unlabelled students form $F_{AI}$, the labelled
+  students are drawn from the remaining students, and the "truth" is the least-squares coefficient on
+  all students not used as labelled data. We report bias, root mean squared error (RMSE), coverage of
+  the 90% interval, its width, how often the sign is correct, and in how many splits the estimate is
+  closer to the truth than at $\alpha = 0$.
 
-**[TODO – classification part.]** Suggested structure, mirroring Sections 4–8: the outcome and its
-classes, how the LLM probabilities were elicited, the model and loss (e.g. multinomial logistic
-regression with cross-entropy loss in the posterior bootstrap), how $\alpha$ was chosen, results, and
-the main findings. Where possible use the same split, seed and $\alpha$ grid as the regression part, so
-the two parts can be compared in the discussion.
+## 5.4 Results
 
-# 10. Discussion
+**Table 6.** AI-hours coefficient, model with all covariates, posterior bootstrap, 100 random splits
+($m = 600$, so $\alpha = 600$ is 1:1 pooling).
 
-**Advantages.** The method is simple to implement (a weighted least-squares fit repeated $B$ times),
-does not require a correct parametric model, gives fully Bayesian uncertainty quantification, and has a
-single interpretable tuning parameter: $\alpha$, the number of data points the AI is worth. It uses the
-AI's full predictive distribution rather than a single predicted value. In our application a good AI
-prior reduced the error of the estimated effect by 60% when only 100 labelled students were available.
+| Outcome | $n$ | $\alpha$ | Bias | RMSE | Coverage | Width | Correct sign | Closer than $\alpha = 0$ |
+|:---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Critical thinking | 100 | 0 | $-0.045$ | 0.639 | 0.84 | 1.67 | 0.79 | |
+| | | 10 | 0.011 | 0.542 | 0.89 | 1.72 | 0.83 | 0.76 |
+| | | 30 | 0.091 | 0.435 | 0.96 | 1.75 | 0.82 | 0.79 |
+| | | 100 | 0.207 | **0.350** | 0.97 | 1.63 | 0.84 | 0.73 |
+| | | 300 | 0.300 | **0.349** | 0.98 | 1.42 | 0.84 | 0.65 |
+| | | 600 | 0.338 | 0.361 | 0.99 | 1.29 | 0.90 | 0.62 |
+| | | 1000 | 0.363 | 0.381 | 0.97 | 1.22 | 0.87 | 0.56 |
+| | 300 | 0 | $-0.074$ | 0.340 | 0.84 | 0.90 | 0.98 | |
+| | | 30 | $-0.022$ | 0.304 | 0.86 | 0.94 | 0.98 | 0.62 |
+| | | 100 | 0.054 | **0.270** | 0.92 | 0.98 | 0.97 | 0.58 |
+| | | 300 | 0.163 | 0.272 | 0.94 | 1.03 | 0.95 | 0.50 |
+| | | 1000 | 0.275 | 0.317 | 0.92 | 1.04 | 0.97 | 0.37 |
+| CGPA | 100 | 0 | 0.0012 | 0.0205 | 0.83 | 0.053 | 0.68 | |
+| | | 10 | 0.0002 | 0.0175 | 0.94 | 0.063 | 0.69 | 0.78 |
+| | | 30 | $-0.0010$ | 0.0137 | 0.99 | 0.068 | 0.72 | 0.81 |
+| | | 100 | $-0.0033$ | 0.0097 | 1.00 | 0.066 | 0.73 | 0.81 |
+| | | 300 | $-0.0055$ | **0.0080** | 1.00 | 0.060 | 0.74 | 0.80 |
+| | | 1000 | $-0.0074$ | 0.0083 | 1.00 | 0.052 | 0.64 | 0.73 |
+| | 300 | 0 | $-0.0014$ | 0.0115 | 0.78 | 0.030 | 0.76 | |
+| | | 30 | $-0.0020$ | 0.0107 | 0.86 | 0.033 | 0.80 | 0.66 |
+| | | 100 | $-0.0028$ | 0.0096 | 0.96 | 0.038 | 0.82 | 0.68 |
+| | | 600 | $-0.0058$ | **0.0083** | 1.00 | 0.043 | 0.83 | 0.62 |
+| | | 1000 | $-0.0067$ | 0.0087 | 1.00 | 0.044 | 0.73 | 0.56 |
 
-**What the AI prior contributes.** Neither LLM could predict individual students, yet one of them
-improved the inference. For a regression coefficient, what matters is whether the relationship implied
-by the LLM's predictions is close to the true one. A plausible reason why the v3 LLM got the direction
-right for critical thinking is that the synthetic data were generated under the same common belief
-that heavy AI use harms critical thinking; on synthetic data an LLM can only contribute such general
-beliefs, not real knowledge about the students.
+![**Figure 4.** RMSE (top) and coverage of the 90% interval (bottom) of the AI-hours coefficient
+against $\alpha$, model with all covariates, 100 random splits; dotted line: nominal 90%.](figures/reg_rmse_coverage.png){width=95%}
 
-**AI prior versus PPI.** The two approaches use the AI in different ways. The AI prior *borrows the
-LLM's beliefs*: it gains a lot when they are right (critical thinking) and fails when they are wrong
-(CGPA), and $\alpha$ only controls how much of this risk is taken. PPI *borrows the LLM's accuracy*: it
-removes any bias using the labelled data, so it stays valid when the LLM is wrong, but it gains
-precision only if the predictions track individual outcomes, which ours did not. In our application
-PPI was therefore safe but no better than the real data, while the AI prior was either much better or
-much worse depending on the LLM's belief. This illustrates the trade-off behind the paper's remark
-that its posterior "embraces bias rather than avoiding it".
+![**Figure 5.** Posterior mean and 90% interval of the AI-hours coefficient against $\alpha$ on the
+saved split ($m = 900$), model with all covariates; dashed line: truth.](figures/reg_alpha_path.png){width=95%}
 
-**Limitations and failure modes observed in our application.**
+* **With few labelled students the AI prior reduces the error a lot.** For critical thinking with
+  $n = 100$ the RMSE falls from 0.639 at $\alpha = 0$ to 0.35 at $\alpha = 100$ to 300 (45% lower),
+  and for CGPA from 0.0205 to 0.0080 at $\alpha = 300$ (61% lower). The estimate is closer to the truth
+  than at $\alpha = 0$ in 73% to 81% of the splits for $\alpha$ between 10 and 100.
+* **The gain comes from variance, not from information about the effect.** The LLM implies an
+  adjusted effect close to zero (Table 5), so the AI prior pulls the coefficient towards zero. With
+  100 students the labelled-only estimate is so noisy (interval width 1.67) that this shrinkage
+  reduces the error even though it adds bias: the bias for critical thinking grows from $-0.04$ to
+  $+0.36$ as $\alpha$ grows, in line with Theorem 1. On the saved split (Figure 5) the posterior moves
+  from $-0.75$ at $\alpha = 0$ towards $-0.11$ at $\alpha = 1000$, past the truth ($-0.42$).
+* **With more labelled students the gain is smaller and the optimum earlier.** For critical thinking
+  with $n = 300$ the RMSE falls only from 0.340 to 0.270 at $\alpha = 100$ and rises again for larger
+  $\alpha$, where the bias dominates.
+* **Coverage.** At $\alpha = 0$ the 90% intervals cover the truth in only 78% to 84% of the splits:
+  with 36 coefficients and 100 or 300 students, the Bayesian bootstrap intervals are too narrow. A
+  moderate $\alpha$ brings coverage to or above the nominal level; for CGPA with a large $\alpha$ the
+  intervals become conservative (coverage 1.00).
 
-* *Bias is not corrected, only weighted.* When the AI's belief is wrong (v2 for critical thinking,
-  v3 for CGPA), any large $\alpha$ moves the posterior towards the wrong answer (Theorem 1), up to
-  reversing the sign of the effect.
-* *Choosing $\alpha$ involves a trade-off.* CV was always safe but missed most of the benefit, because
-  it measures predictive accuracy for individuals rather than the quality of the implied relationship.
-  Coverage calibration captured the benefit when the LLM was right but let its bias through when it was
-  wrong, especially with few labelled students. Neither rule was both safe and efficient, so results
-  should be reported over a range of $\alpha$.
-* *Dependence on the elicitation.* Two prompts and models gave opposite priors for the same question,
-  and a first implementation contained errors that would have invalidated the results.
-* *Practical constraints.* The paper-style elicitation (one student per request) used the free API
-  quota quickly; the last 289 AI students and the 300 labelled students were therefore labelled through
-  a paid route to the same model and provider (cost well below one dollar). We approximated the LLM's
-  predictive distribution with probabilities over value ranges instead of prompting it repeatedly for
-  single values; repeated prompting, or asking for quantiles, would be natural improvements, and we did
-  not test how sensitive the LLM's beliefs are to the format of the question.
-* *Synthetic data.* The estimated effects describe the simulated data, not real students.
+# 6. Discussion: the two applications side by side
 
-**Practical recommendations.** Never treat AI labels as real data without checking them; compare the
-relationship implied by the AI's predictions with the labelled data before trusting it; report results
-for a range of $\alpha$, not only for one selected value; prefer the non-parametric posterior bootstrap,
-whose intervals stayed more honest under heavy AI weight; be cautious with coverage calibration when the
-labelled sample is small; and report PPI++ alongside, as a safe benchmark that in large samples is
-never less precise than the real data alone.
+**One method, two losses.** In both parts the prior and the computation are identical: a Dirichlet
+process centred on the LLM's view of the population, sampled by random Dirichlet weights on real and
+AI records. Only the loss changes, cross entropy for the diagnosis and squared error for the scores,
+and with it the fit inside the loop: weighted multinomial logistic regression or weighted least
+squares. This is the main practical appeal of the paper's formulation: any model that is fitted by
+minimising a loss can receive an AI prior in the same way.
 
-# 11. Conclusion
+**What the AI contributed.** In the classification the LLM carried real knowledge about how symptoms,
+body region and age relate to each diagnosis, so a large weight ($\alpha \approx 100$ to 300, more
+than the 120 labelled patients) improved the predictions and helped most for the rare classes where
+the labelled data are thinnest. In the regression the LLM had no useful knowledge about the adjusted
+effect of AI hours; it implied an effect near zero. The prior still reduced the error with 100
+labelled students, but as a shrinkage device that trades bias for variance, not as a source of
+information. The same $\alpha$ can therefore mean very different things depending on what the AI
+knows.
 
-We applied the AI-powered Bayesian inference framework to estimate the effect of AI use on students'
-critical thinking and CGPA, using an LLM to build the prior. With an LLM prompted in the style of the
-paper, the AI prior pointed in the right direction for critical thinking and, with only 100 labelled
-students, reduced the error of the estimated effect by 60% while keeping valid coverage. For CGPA, and
-for critical thinking with a weaker first prompt, the LLM's belief pointed the wrong way, and giving it
-a large weight produced confidently wrong conclusions. Cross-validation protected against this but was
-too cautious to exploit a good prior, while coverage calibration did the opposite. The frequentist
-benchmark, prediction-powered inference, was always valid but brought no gain, because the LLM could
-not predict individual students. The application shows both the main strength of the approach, an
-explicit and tunable trust in the AI that can exploit its general beliefs, and its main limitation:
-how much to trust the AI must be learned from the labelled data, and this is hard when labelled data
-are scarce.
+**What $\alpha$ does.** Both parts show the pattern predicted by Theorem 1: a small $\alpha$ changes
+nothing, a moderate $\alpha$ helps, and a large $\alpha$ moves the posterior towards the AI's beliefs
+and their biases (the drop of accuracy to 0.49 in the classification, the growing bias in the
+regression). The best $\alpha$ was of the order of the number of labelled cases or larger, and it
+was smaller when more labelled data were available.
+
+**Keeping the AI's uncertainty matters.** In the classification, keeping the full probability vector
+instead of the most likely class gave a slightly better macro F1 and a clearly better log loss. In the
+regression the prior is likewise built from the LLM's distribution over value ranges rather than a
+single predicted value. In both cases this lets uncertain AI answers count less than confident ones.
+
+**The AI prior as a regulariser.** With many coefficients and few labelled cases (50 features and 120
+patients; 36 columns and 100 students) the labelled-only posterior was unstable: extreme
+probabilities and coefficients in the classification, noisy estimates and undercovering intervals in
+the regression. In both, the AI prior stabilised the fit.
+
+# 7. Limitations
+
+* **$\alpha$ is not chosen honestly.** We report results over a grid and point to the best values in
+  hindsight, as in Figure 1 of the paper. In the classification the best $\alpha$ is chosen on the
+  test sets, so the gain at the best value is optimistic. A clean evaluation would choose $\alpha$ on
+  the labelled data only (cross validation, or the calibration of the paper, Sec. 4.1) and report test
+  performance at that value.
+* **The AI's bias is weighted, not corrected.** A large $\alpha$ pulls the posterior towards the
+  LLM's beliefs whether they are right or wrong.
+* **Small data and few splits.** 10 splits in the classification with 3 to 7 labelled patients in the
+  three smallest classes; one split for the coefficient inference.
+* **Data choices.** In the classification, complete cases and one random lesion per patient; four
+  lesions recorded with a diameter of 0 mm were kept (their photographs show a lesion, so the value
+  is missing rather than zero); and the many "unknown" answers for growth and change, almost absent
+  for ACK, may carry information about the class. The regression data are synthetic.
+* **One LLM and one prompt per part.** Results depend on the elicitation, and a different model or
+  prompt could give a different prior. PAD-UFES-20 is public, so the LLM may have seen it.
+
+# 8. Conclusion
+
+We applied the AI-powered Bayesian inference framework of O'Hagan & Ročková to a six-class diagnosis
+problem and to a linear regression, using an LLM to build a Dirichlet-process prior on the population.
+The same posterior bootstrap was used in both, with the cross entropy and the squared error as losses.
+In the classification, an informative but biased LLM raised the test macro F1 from 0.34 to 0.42 with
+15% labelled patients, better than either the labelled data or the LLM alone, and keeping the LLM's
+full probabilities gave better calibrated predictions than its most likely class. In the regression,
+the LLM had no knowledge of the adjusted effect of AI use, and the prior helped only by shrinking a
+very noisy estimate towards zero, at the cost of bias. The method offers a simple and explicit way to
+borrow from an AI, with one interpretable tuning parameter, but how much to borrow depends on what the
+AI actually knows, and this has to be learned from the labelled data.
+
+# 9. Reproducibility
+
+Open `DSC536_Project.Rproj` (renv active) and run from the project root, in this order.
+
+* **Classification**, folder `classification/`: `01_clean.R` (cleaned data), `02_eda.Rmd` (knit),
+  `03_llm_prior.R` (Anthropic API, answers stored in `data/llm_classification/`),
+  `04_posterior_bootstrap.R`, `04b_argmax.R`, `05_inference.R` and `06_compare_argmax.R`. Results
+  are written to `classification/results/`.
+* **Regression**, folder `regression/`: `llm_prior_labels_v3.R` (Groq API, answers stored in
+  `data/llm/`), then `Sys.setenv(LLM_TAG = "v3")` and `regression_power_prior.R`. Results are written
+  to `regression/output_v3/`.
+* **Report**, folder `report/`: `make_report_figures.R` (regression figures and table from the saved
+  results, written to `report/figures/`), then `build_pdf.R`.
+
+All seeds are fixed. The LLM answers are stored and should be kept, because repeating the API calls
+costs money and may give different answers. The full classification write-up, with all tables, is in
+`classification/06_report.md`.
 
 # Use of AI tools
 
 **[Agree the wording with the group.]** AI tools were used to help understand the paper and to write
-and debug parts of the R code. All analysis choices, results and interpretations were checked by the
-authors.
+and debug parts of the R code and of this report. All analysis choices, results and interpretations
+were checked by the authors.
 
 # References
 
 * O'Hagan, S. and Ročková, V. (2025). AI-Powered Bayesian Inference. arXiv:2502.19231.
-* Angelopoulos, A. N., Bates, S., Fannjiang, C., Jordan, M. I. and Zrnic, T. (2023).
-  Prediction-powered inference. *Science* 382(6671), 669–674.
-* Angelopoulos, A. N., Duchi, J. C. and Zrnic, T. (2023). PPI++: Efficient prediction-powered
-  inference. arXiv:2311.01453.
-* Syring, N. and Martin, R. (2019). Calibrating general posterior credible regions. *Biometrika*
-  106(2), 479–486.
 * Ferguson, T. S. (1973). A Bayesian analysis of some nonparametric problems. *Annals of Statistics*
   1(2), 209–230.
+* Rubin, D. B. (1981). The Bayesian bootstrap. *Annals of Statistics* 9(1), 130–134.
+* Pacheco, A. G. C. et al. (2020). PAD-UFES-20: a skin lesion dataset composed of patient data and
+  clinical images collected from smartphones. *Data in Brief* 32, 106221.
 * Aamir, M. (2026). *Campus AI Pulse 2026: Student AI Usage & Academic Performance* [synthetic
   dataset]. Kaggle. https://www.kaggle.com/datasets/aamir28/student-ai-usage-and-academic-performance-2026
   (CC BY-NC-SA 4.0).
