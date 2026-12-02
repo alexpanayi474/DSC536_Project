@@ -4,8 +4,9 @@
 #
 # Question: how is weekly AI use related to the critical-thinking score (0-100) and the CGPA
 # (0-4) of students, when only a few students have known outcomes and an LLM gives a predictive
-# distribution for the other students? Two models: AI hours alone (Model 1), and AI hours with
-# the student's background and study habits (Model 2, multivariable; see AI_USE_VARS).
+# distribution for the other students? The model: AI hours with the student's background and study
+# habits ("multivariable" in the code; see AI_USE_VARS). As a check, the same analysis is also run
+# with AI hours only ("simple" in the code).
 #
 # Method (the paper's): a Dirichlet-process prior DP(alpha, F_AI) whose base measure F_AI is the
 # LLM's predictive distribution, sampled with the posterior bootstrap (paper, Algorithm 1).
@@ -23,6 +24,8 @@
 # Outputs: regression/output_final/ (tables and report figures) and output_final/slides/.
 # Run from the project root:  source("regression/regression_ai_prior.R")   (about 25 minutes)
 # Quick test:  Sys.setenv(N_REP = "2", B_PB = "50", B_CAL = "50") before source().
+# Redraw only the figures from the saved results (no new analysis, a few seconds):
+#              Sys.setenv(FIGURES_ONLY = "1") before source().
 # ==========================================================================
 
 # --------------------------------------------------------------------------
@@ -38,6 +41,7 @@ B_PB        <- as.integer(Sys.getenv("B_PB", "200"))  # posterior bootstrap draw
 B_CAL       <- as.integer(Sys.getenv("B_CAL", "200")) # bootstrap samples for calibration
 RIDGE       <- 1e-6                                   # tiny, only for numerical stability
 RUN_LLM     <- FALSE                                  # TRUE = ask the LLM again (costs money)
+FIGURES_ONLY <- identical(Sys.getenv("FIGURES_ONLY"), "1")  # TRUE = skip sections 6-7, read their saved results
 
 DATA_DIR <- "data"
 LLM_DIR  <- file.path(DATA_DIR, "llm")
@@ -51,10 +55,10 @@ OUTCOMES <- c(critical_thinking = "critical_thinking_score", cgpa = "cgpa")
 DROP_COLS <- c("uses_ai", "paid_ai_subscription", "prompt_skill_level", "time_saved_pct",
                "ai_dependency_score", "ai_dependency_level", "integrity_concern_level",
                "flagged_by_ai_detector", "would_recommend_ai")
-# Two regression models for each outcome:
-#   Model 1 (simple):        outcome ~ AI hours
-#   Model 2 (multivariable): outcome ~ AI hours + who the student is and how they study.
-# Model 2 leaves out the three other variables that describe AI use itself (they are part of the
+# The regression, for each outcome:
+#   the model ("multivariable"):      outcome ~ AI hours + who the student is and how they study
+#   check with AI hours only ("simple"): outcome ~ AI hours
+# The model leaves out the three other variables that describe AI use itself (they are part of the
 # exposure, not background): the main AI tool ("No AI tool" = exactly the 148 students with zero AI
 # hours), the main use case ("No AI use" = the same 148 students) and the share of assignments done
 # with AI (r = 0.87 with AI hours). The LLM still sees all 12 characteristics in the prompt.
@@ -68,23 +72,23 @@ data <- raw[, setdiff(names(raw), DROP_COLS)]
 data$student_id <- as.character(data$student_id)
 N <- nrow(data)
 predictors <- setdiff(names(data), c("student_id", OUTCOMES))       # 12: all are shown to the LLM
-model2_vars <- setdiff(predictors, AI_USE_VARS)                       # AI hours + 8 others
+model_vars <- setdiff(predictors, AI_USE_VARS)                       # AI hours + 8 others
 MODELS <- list(simple        = cbind(1, data[[X_KEY]]),
-               multivariable = model.matrix(reformulate(model2_vars), data))   # categorical -> indicators
+               multivariable = model.matrix(reformulate(model_vars), data))   # categorical -> indicators
 J_OF   <- c(simple = 2, multivariable = which(colnames(MODELS$multivariable) == X_KEY))  # column of AI hours
-MODEL_LAB <- c(simple = "Model 1 (AI hours)", multivariable = "Model 2 (AI hours + 8 predictors)")
+MODEL_LAB <- c(simple = "AI hours only (check)", multivariable = "the model (AI hours + 8 predictors)")
 
 skew <- function(x) mean((x - mean(x))^3) / sd(x)^3
 r2_single <- function(y) vapply(setdiff(names(raw), c("student_id", OUTCOMES)), function(v)
   summary(lm(raw[[y]] ~ raw[[v]]))$r.squared, 0)
 checks <- data.frame(check = c(
-    "students", "predictors used", "predictors in Model 2 (incl. AI hours)", "coefficients in Model 2",
+    "students", "predictors used", "predictors in the model (incl. AI hours)", "coefficients in the model",
     "students with 'No AI tool'", "... of them with zero AI hours", "missing or empty values", "duplicated students",
     "CGPA outside 0-4", "critical-thinking score outside 0-100", "CGPA skewness",
     "% students with zero AI hours", "correlation AI hours vs AI share of assignments",
     "largest R2 of a single variable (critical thinking)", "largest R2 of a single variable (CGPA)"),
   value = c(
-    N, length(predictors), length(model2_vars), ncol(MODELS$multivariable),
+    N, length(predictors), length(model_vars), ncol(MODELS$multivariable),
     sum(raw$primary_ai_tool == "No AI tool"), sum(raw$primary_ai_tool == "No AI tool" & raw[[X_KEY]] == 0),
     sum(vapply(raw, function(v) sum(is.na(v) | trimws(as.character(v)) == ""), 0)),
     sum(duplicated(raw[, setdiff(names(raw), "student_id")])),
@@ -97,7 +101,7 @@ write.csv(checks, file.path(OUT_DIR, "data_checks.csv"), row.names = FALSE)
 
 # least-squares effect of AI hours on all 1200 students, in both models (the signal is weak)
 ols_all <- do.call(rbind, lapply(names(MODELS), function(mdl) do.call(rbind, lapply(names(OUTCOMES), function(o) {
-  vars <- if (mdl == "simple") X_KEY else model2_vars
+  vars <- if (mdl == "simple") X_KEY else model_vars
   f <- lm(reformulate(vars, OUTCOMES[[o]]), data = raw); ci <- confint(f)[X_KEY, ]
   data.frame(model = mdl, outcome = o, beta = coef(f)[[X_KEY]], ci_lo = ci[[1]], ci_hi = ci[[2]],
              r2 = summary(f)$r.squared)
@@ -232,7 +236,7 @@ llm_quality <- do.call(rbind, lapply(names(OUTCOMES), function(o) {
   data.frame(outcome = o, mean_llm = mean(f), mean_true = mean(y), correlation = cor(f, y),
              mse_llm = mean((f - y)^2), variance_true = var(y),
              slope_llm = coef(lm(f ~ tr[[X_KEY]]))[[2]], slope_true = coef(lm(y ~ tr[[X_KEY]]))[[2]],
-             slope_llm_model2 = lm.fit(X2, f)$coefficients[[j2]], slope_true_model2 = lm.fit(X2, y)$coefficients[[j2]])
+             slope_llm_full = lm.fit(X2, f)$coefficients[[j2]], slope_true_full = lm.fit(X2, y)$coefficients[[j2]])
 }))
 print(llm_quality, digits = 3, row.names = FALSE)
 write.csv(llm_quality, file.path(OUT_DIR, "llm_quality.csv"), row.names = FALSE)
@@ -340,7 +344,9 @@ SETTINGS <- list(real_data_only = function(d) d$alpha == 0,
 # --------------------------------------------------------------------------
 # 6. Saved split: 300 labelled students (the first 100 of them for n = 100) and the 900 AI students
 # --------------------------------------------------------------------------
-# Each model starts from the same seed, so Model 1 gives exactly the same numbers as without Model 2.
+# Each model starts from the same seed, so each one gives the same numbers as when it runs alone.
+# With FIGURES_ONLY, sections 6-7 are skipped and their saved results are read instead (see below).
+if (!FIGURES_ONLY) {
 known_saved <- match(split$known_ids, data$student_id)
 saved <- finish(do.call(rbind, lapply(names(MODELS), function(mdl) {
   set.seed(SEED)
@@ -387,7 +393,7 @@ print(summary_tab, digits = 3, row.names = FALSE)
 # bias of 1:1 pooling should be about N / (N + n) times the LLM's slope error (Table 6 slopes).
 theorem1 <- do.call(rbind, lapply(names(MODELS), function(mdl) do.call(rbind, lapply(names(OUTCOMES), function(o)
   do.call(rbind, lapply(N_KNOWN_SET, function(nk) {
-    q <- llm_quality[llm_quality$outcome == o, ]; sfx <- if (mdl == "simple") "" else "_model2"
+    q <- llm_quality[llm_quality$outcome == o, ]; sfx <- if (mdl == "simple") "" else "_full"
     delta <- q[[paste0("slope_llm", sfx)]] - q[[paste0("slope_true", sfx)]]; w <- N_AI_REP / (N_AI_REP + nk)
     data.frame(model = mdl, outcome = o, n_known = nk, llm_slope_error = delta, weight_of_llm = w,
                predicted_bias = w * delta, observed_bias = summary_tab$bias[summary_tab$model == mdl &
@@ -395,7 +401,7 @@ theorem1 <- do.call(rbind, lapply(names(MODELS), function(mdl) do.call(rbind, la
   }))))))
 write.csv(theorem1, file.path(OUT_DIR, "theorem1_check.csv"), row.names = FALSE)
 
-# Truth check (report Section 14): the same intervals scored against the slope on all 1200 students,
+# Truth check (report Section 5.3): the same intervals scored against the slope on all 1200 students,
 # the paper's kind of truth, instead of the slope on the students who are not labelled.
 full_truth <- setNames(ols_all$beta, paste(ols_all$model, ols_all$outcome))
 truth_check <- do.call(rbind, lapply(split(reps, list(reps$model, reps$outcome, reps$n_known), drop = TRUE), function(s)
@@ -407,6 +413,12 @@ truth_check <- do.call(rbind, lapply(split(reps, list(reps$model, reps$outcome, 
                correct_sign_full_truth = mean(sign(d$mean) == sign(t0)))
   }))))
 write.csv(truth_check, file.path(OUT_DIR, "truth_check.csv"), row.names = FALSE)
+} else {                                                   # FIGURES_ONLY: the saved results of sections 6-7
+  saved       <- read.csv(file.path(OUT_DIR, "saved_split.csv"))
+  summary_tab <- read.csv(file.path(OUT_DIR, "random_splits_summary.csv"))
+  by_alpha    <- read.csv(file.path(OUT_DIR, "random_splits_by_alpha.csv"))
+  cat("FIGURES_ONLY: sections 6-7 skipped, figures drawn from the saved results in", OUT_DIR, "\n")
+}
 
 # --------------------------------------------------------------------------
 # 8. Figures
@@ -416,10 +428,11 @@ set_lab <- c(real_data_only = "real data only", pooling_1to1 = "1:1 pooling (alp
              calibrated = "alpha by calibration")
 set_col <- c(real_data_only = "grey25", pooling_1to1 = "#1f77b4", calibrated = "#d95f02")
 
-# One set of figures per model: Model 1 keeps the original file names, Model 2 adds "_multivariable".
+# One set of figures per model: the check with AI hours only keeps the original file names, the
+# model adds "_multivariable". Titles: nothing for the model, "(AI hours only)" for the check.
 for (mdl in names(MODELS)) {
 suffix <- if (mdl == "simple") "" else "_multivariable"
-ttl    <- if (mdl == "simple") "" else " (Model 2)"
+ttl    <- if (mdl == "simple") " (AI hours only)" else ""
 
 # (a) intervals of the three settings on the saved split, with coverage | RMSE over the random splits
 png(file.path(OUT_DIR, paste0("method_comparison", suffix, ".png")), width = 1500, height = 900, res = 120)
@@ -497,7 +510,7 @@ for (mdl in names(MODELS)) {
     ci <- t(vapply(meth, function(m) { r <- m$pick(d); c(r$mean[1], r$lo[1], r$hi[1]) }, numeric(3)))
     plot(NA, xlim = range(c(ci, d$truth[1], 0)), ylim = c(0.5, length(meth) + 0.5), yaxt = "n", ylab = "",
          xlab = "effect of +1 AI hour per week",
-         main = sprintf("%s (%s100 labelled)", lab[[o]], if (mdl == "simple") "" else "Model 2, "))
+         main = sprintf("%s (%s100 labelled)", lab[[o]], if (mdl == "simple") "AI hours only, " else ""))
     if (o == "critical_thinking") axis(2, at = yy, labels = vapply(meth, `[[`, "", "lab"), las = 1, tick = FALSE, cex.axis = 0.9)
     abline(v = d$truth[1], lty = 2, lwd = 1.5); abline(v = 0, col = "grey70")
     mc <- vapply(meth, `[[`, "", "col")
@@ -510,10 +523,10 @@ for (mdl in names(MODELS)) {
   dev.off()
 }
 
-# (b) the estimate against alpha on the saved split (Model 1); triangle = alpha chosen by calibration
+# (b) the estimate against alpha on the saved split (the model); triangle = alpha chosen by calibration
 two_panels("slide_estimate_alpha.png")
 for (o in names(OUTCOMES)) {
-  d <- saved[saved$model == "simple" & saved$outcome == o & saved$n_known == 100, ]; d <- d[order(d$alpha), ]
+  d <- saved[saved$model == "multivariable" & saved$outcome == o & saved$n_known == 100, ]; d <- d[order(d$alpha), ]
   xp <- seq_len(nrow(d))
   plot(NA, xlim = c(0.5, nrow(d) + 0.5), ylim = range(c(d$lo, d$hi, d$truth[1], 0)), xaxt = "n", xlab = "alpha",
        ylab = "slope of AI hours", main = sprintf("%s, 100 labelled", lab[[o]]))
@@ -541,27 +554,25 @@ legend("topleft", bty = "n", lwd = 3, lty = c(2, 1), col = c(BLUE, NAVY),
        legend = c(sprintf("LLM mean %.0f", m_s), sprintf("true score %d", truth_s)))
 dev.off()
 
-# (d) the LLM's belief about the slope against the truth (900 AI students), both models
-png(file.path(SLIDE_DIR, "slide_llm_belief.png"), width = 1600, height = 820, res = 160)
-par(mfrow = c(1, 2), mar = c(3.2, 7.2, 3, 1.5), cex = 1.05)
+# (d) the LLM's belief about the slope against the truth (900 AI students), the model: the AI-hours
+#     coefficient fitted once to the LLM's means and once to the true outcomes (slide 16)
+png(file.path(SLIDE_DIR, "slide_llm_belief.png"), width = 1800, height = 900, res = 150)
+par(mfrow = c(1, 2), mar = c(4.2, 5.5, 3, 2), cex = 1.1)
 for (o in names(OUTCOMES)) {
   q <- llm_quality[llm_quality$outcome == o, ]
-  v <- c(q$slope_true_model2, q$slope_llm_model2, q$slope_true, q$slope_llm)          # bottom to top
-  lim <- max(abs(v)) * 1.6
-  bp <- barplot(v, horiz = TRUE, col = c(NAVY, BLUE, NAVY, BLUE), border = NA, xlim = c(-lim, lim), xaxt = "n",
-                names.arg = c("Model 2: truth", "Model 2: LLM", "Model 1: truth", "Model 1: LLM"), las = 1,
-                main = lab[[o]], space = c(0.2, 0.2, 0.7, 0.2))
-  abline(v = 0, col = "grey40")
-  text(v, bp, sprintf(paste0("%+.", if (o == "cgpa") 3 else 2, "f"), v), pos = ifelse(v < 0, 2, 4), cex = 0.95,
-       font = 2, col = NAVY, xpd = NA)
-  mtext("slope of AI hours", side = 1, line = 1)
+  v <- c(LLM = q$slope_llm_full, truth = q$slope_true_full)
+  vl <- if (o == "cgpa") sprintf("%+.4f", v) else sprintf("%+.2f", v)
+  bp <- barplot(rev(v), horiz = TRUE, col = rev(c(BLUE, NAVY)), border = NA, xlim = range(c(0, v)) * 1.35,
+                las = 1, main = lab[[o]], xlab = "slope of AI hours", axes = FALSE)
+  axis(1); abline(v = 0, col = "grey40")
+  text(rev(v), bp, rev(vl), pos = ifelse(rev(v) < 0, 2, 4), xpd = NA, font = 2, cex = 0.95)
 }
 dev.off()
 
-# (e) error and coverage against alpha (Model 1), with the coverage that calibration sees
+# (e) error and coverage against alpha (the model), with the coverage that calibration sees
 png(file.path(SLIDE_DIR, "slide_alpha_trade.png"), width = 1800, height = 1300, res = 160)
 par(mfrow = c(2, 2), oma = c(2.6, 0, 0, 0), mar = c(4, 6, 2.6, 1), mgp = c(4.2, 0.9, 0), cex = 1.05)
-ba1 <- by_alpha[by_alpha$model == "simple", ]
+ba1 <- by_alpha[by_alpha$model == "multivariable", ]
 for (row in c("rmse", "coverage")) for (o in names(OUTCOMES)) {
   s <- ba1[ba1$outcome == o, ]; al <- sort(unique(s$alpha)); xp <- seq_along(al)
   plot(NA, xlim = range(xp), ylim = if (row == "coverage") c(0, 1) else range(s$rmse), xaxt = "n", xlab = "alpha", las = 1,

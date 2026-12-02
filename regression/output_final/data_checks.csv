@@ -1,8 +1,8 @@
 "check","value"
 "students",1200
 "predictors used",12
-"predictors in Model 2 (incl. AI hours)",9
-"coefficients in Model 2",28
+"predictors in the model (incl. AI hours)",9
+"coefficients in the model",28
 "students with 'No AI tool'",148
 "... of them with zero AI hours",148
 "missing or empty values",0

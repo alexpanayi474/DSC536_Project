@@ -14,17 +14,6 @@ editor_options:
     wrap: 72
 ---
 
-> **Notes for the group (delete before submission).**
->
-> - **Structure.** Section 2 is the common theory. Section 4 is the
->   classification part (PAD-UFES-20, full write-up in
->   `classification/06_report.md`) and Section 5 the regression part
->   (Campus AI Pulse). The regression part reports the model with all
->   predictors (Model 2 in `regression/regression_ai_prior.R`); the
->   one-predictor model is mentioned in one sentence.
-> - **Numbers and figures** come from `classification/results/` and
->   `regression/output_final/`. Figure paths are relative to this file.
-
 # 1. Introduction
 
 Labelled data are often scarce and expensive, while a large language
@@ -532,8 +521,10 @@ indicators). Three other variables describe AI use itself and are left
 out of the regression, although the LLM sees them: the main AI tool ("No
 AI tool" is exactly the 148 students with zero AI hours), the main use
 case (the same 148 students) and the share of assignments done with AI
-($r = 0.87$ with AI hours). Variables that describe consequences of AI
-use, measured at the same time as the outcomes, are not used at all.
+($r = 0.87$ with AI hours). Nine other variables are not used at all:
+further indicators of AI use (whether the student uses AI, a paid
+subscription, prompting skill) and consequences of AI use measured at
+the same time as the outcomes.
 
 **The truth.** On all 1200 students the least-squares coefficient is
 $-0.32$ for critical thinking (95% CI $-0.47$ to $-0.17$) and $+0.0076$
@@ -671,8 +662,12 @@ grey line: zero. On the right of each panel: coverage and RMSE over the
     labelled students the LLM's bias (about 0.014) is as large as the
     uncertainty of the labelled data (RMSE 0.010), so the bootstrap
     check cannot detect it. The bootstrap estimate of coverage is also
-    too optimistic at large $\alpha$ (Figure 4, orange against black),
-    so the calibrated intervals cover less than 90%.
+    inaccurate (Figure 4, orange against black): it is too optimistic at
+    small $\alpha$ (0.91 against 0.78 at $\alpha = 3$ for critical
+    thinking) and, for CGPA, at large $\alpha$ (0.29 against 0.02 at
+    $\alpha = 600$), while for critical thinking at large $\alpha$ it is
+    too cautious (0.71 against 0.95 at $\alpha = 300$). The calibrated
+    intervals cover less than 90% (0.80 and 0.71).
 6.  **The real-data intervals are too narrow with few labels.** With 28
     coefficients and 100 students, the Bayesian bootstrap at
     $\alpha = 0$ covers the truth in only 76% (critical thinking) and
