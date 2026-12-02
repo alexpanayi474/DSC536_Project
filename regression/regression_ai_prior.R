@@ -218,37 +218,38 @@ write.csv(llm_quality, file.path(OUT_DIR, "llm_quality.csv"), row.names = FALSE)
 
 # --------------------------------------------------------------------------
 # 5. Method
-#    LLM distribution of one student: probabilities over bins; a value is drawn in a bin uniformly.
-#    Posterior bootstrap (paper Algorithm 1), one draw: weights Gamma(1) for the labelled students
-#    and Gamma(alpha/N) for N AI students resampled with replacement, each with a fresh outcome
-#    drawn from its LLM distribution, then weighted least squares. Normalising Gamma weights gives
-#    the Dirichlet(1,...,1, alpha/N,...,alpha/N) weights of the paper; least squares does not change
-#    when all weights are multiplied by a constant, so no normalisation is needed.
+#    LLM distribution of one student: probabilities over K bins, a value uniformly inside a bin.
+#    F_AI puts mass p_jk / N on (features of AI student j, bin k). Posterior bootstrap (paper
+#    Algorithm 1), one draw: weights Gamma(1) for the labelled students and Gamma(alpha * p_jk / N)
+#    for the N x K atoms (AI student j, bin k), each atom with a value drawn inside its bin, then
+#    weighted least squares. This is Algorithm 1 with the truncation m -> infinity at the level of
+#    the bins (paper Sec. 4.1: "the larger m is, the better"); resampling only m = N rows would
+#    count the noise of the AI rows twice and make the intervals too wide at large alpha. Normalising
+#    Gamma weights gives the Dirichlet weights of the paper; least squares does not change when all
+#    weights are multiplied by a constant, so no normalisation is needed.
 # --------------------------------------------------------------------------
 make_llm <- function(cols, lo, hi) {
   P <- matrix(NA_real_, N, length(lo)); P[llm_rows, ] <- as.matrix(probs[cols])
-  list(cum = t(apply(P, 1, cumsum)), lo = lo, hi = hi,
+  list(P = P, lo = lo, hi = hi,
        m1 = drop(P %*% ((lo + hi) / 2)),                    # mean of the distribution
        m2 = drop(P %*% ((lo^2 + lo * hi + hi^2) / 3)))      # mean of the square
 }
 LLM <- list(critical_thinking = make_llm(P_SCORE, seq(0, 90, 10), seq(10, 100, 10)),
             cgpa              = make_llm(P_GPA, seq(0, 3.5, 0.5), seq(0.5, 4, 0.5)))
-draw_llm <- function(L, idx) {                              # one value per student: bin, then uniform
-  k <- pmin(1 + rowSums(L$cum[idx, , drop = FALSE] < runif(length(idx))), length(L$lo))
-  runif(length(idx), L$lo[k], L$hi[k])
-}
 # X = design matrix of the model (MODELS$simple or MODELS$multivariable), J = column of AI hours
 
 pb_draws <- function(X, J, Xk, yk, L, ai_idx, alpha, B) {
-  n <- nrow(Xk); m <- length(ai_idx)
+  n <- nrow(Xk); Na <- length(ai_idx); K <- length(L$lo)
+  Xa <- X[ai_idx, , drop = FALSE]; Pa <- L$P[ai_idx, , drop = FALSE]
+  LO <- matrix(L$lo, Na, K, byrow = TRUE); HI <- matrix(L$hi, Na, K, byrow = TRUE)
   vapply(seq_len(B), function(t) {
     wk <- rgamma(n, 1)
     G <- crossprod(Xk, Xk * wk); h <- crossprod(Xk, yk * wk); tot <- sum(wk)
     if (alpha > 0) {
-      s  <- ai_idx[sample.int(m, m, replace = TRUE)]        # AI features, resampled
-      ys <- draw_llm(L, s)                                  # AI outcomes, from the LLM
-      ws <- rgamma(m, alpha / m)                            # AI weights: total about alpha
-      G <- G + crossprod(X[s, ], X[s, ] * ws); h <- h + crossprod(X[s, ], ys * ws); tot <- tot + sum(ws)
+      W  <- matrix(rgamma(Na * K, alpha * Pa / Na), Na, K)  # atom weights: total about alpha
+      Y  <- matrix(runif(Na * K, LO, HI), Na, K)            # a value inside each bin
+      wj <- rowSums(W)                                      # total weight of AI student j
+      G <- G + crossprod(Xa, Xa * wj); h <- h + crossprod(Xa, rowSums(W * Y)); tot <- tot + sum(wj)
     }
     diag(G) <- diag(G) + RIDGE * tot
     solve(G, h)[J]
